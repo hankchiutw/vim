@@ -28,7 +28,7 @@ end
 set -x VIRTUAL_ENV_DISABLE_PROMPT 1
 function venv_activate --on-variable PWD --on-event fish_prompt
     if test ! -e pyproject.toml; or test ! -f .venv/bin/activate.fish
-        if test -n "$VIRTUAL_ENV"
+        if test -n "$VIRTUAL_ENV"; and functions -q deactivate
             deactivate
         end
         return

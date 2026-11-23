@@ -560,6 +560,20 @@ class FishEnvironmentTest(unittest.TestCase):
                                     env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((project / ".venv").exists())
+
+            inherited_venv = str(Path(home) / "inherited")
+            inherited_path = os.pathsep.join((f"{inherited_venv}/bin", env["PATH"]))
+            script = hook + '\ncd "$FISH_PROJECT"; emit fish_prompt\n' + (
+                'test "$VIRTUAL_ENV" = "$EXPECTED_VIRTUAL_ENV"; or exit 1\n'
+                'test "$PATH[1]" = "$EXPECTED_VIRTUAL_ENV/bin"'
+            )
+            result = subprocess.run([shutil.which("fish"), "--no-config", "-c", script],
+                                    env=dict(env, VIRTUAL_ENV=inherited_venv, PATH=inherited_path,
+                                             EXPECTED_VIRTUAL_ENV=inherited_venv),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+
             venv.EnvBuilder(with_pip=False).create(project / ".venv")
             script = hook + '\ncd "$FISH_PROJECT"; venv_activate\n' + (
                 'test "$VIRTUAL_ENV" = "$FISH_PROJECT/.venv"; or exit 1\n'
