@@ -44,7 +44,12 @@ The shared line SHALL show the GitLab project number as `!<iid>` before one emoj
 
 ### Requirement: Fit the available terminal cells
 
-At the shipped width of 30 columns the MR emoji SHALL end at the same safe column for primary and linked Spaces with or without a scrollbar. The line SHALL fit 23 and 18 cells respectively. Reduce padding and activity gaps, then close the number-to-emoji gap, then drop the entire number before reducing activity detail. Keep the emoji, prioritize blocked and working sessions, and preserve whole counts whenever they fit. Never split a glyph or number.
+After resize or reset, the MR emoji SHALL align on the right, reserving a scrollbar cell. Primary and linked rows SHALL fit the sidebar width minus 7 and 12 cells respectively. Reduce padding and activity gaps, then close the number-to-emoji gap, then drop the entire number before reducing activity detail. Keep the emoji, prioritize blocked and working sessions, and preserve whole counts whenever they fit. Never split a glyph or number.
+
+#### Scenario: Resize with no activity changes
+- **WHEN** the user releases the divider at width 36, then 18, then resets to 30
+- **THEN** both mixed and MR-only rows end at columns 32, 14 and 26 respectively without waiting for a metadata event
+- **AND** the original expiry stays unchanged and hidden detail returns as space permits
 
 #### Scenario: Full and compact forms fit exactly
 - **WHEN** a linked Space has two working Codex sessions, one idle agy session and running CI for MR 1234

@@ -10,7 +10,7 @@ The GitLab worker owns `gitlab_mr`, the agy wrapper owns `agy_subagents`, and se
 
 **Goals** — Keep the same scan column across primary and linked worktrees. Give one local renderer control of spacing. Keep GitLab credentials and network work inside the existing poller.
 
-**Non-goals** — Client resize tracking, collapsed views, custom fonts, an upstream Herdr patch, new dependencies, extra GitLab queries and changes to the agy renderer.
+**Non-goals** — Per-client rendering of shared metadata, collapsed views, custom fonts, an upstream Herdr patch, new dependencies, extra GitLab queries and changes to the agy renderer.
 
 ## Decisions
 
@@ -22,7 +22,7 @@ Prioritize plain spacing and the IID. Use the existing mint foreground (`#94e2d5
 
 ### Fit complete pieces in terminal cells
 
-The [renderer](https://github.com/herdrdev/herdr/blob/v0.9.5/src/client/shell/sidebar.rs#L705-L768) indents continuation lines by three or eight cells. At `sidebar_width = 30`, reserve one cell for a possible scrollbar. Use 23 cells for a primary Space and 18 for a linked worktree, leaving one unused cell when there is no scrollbar. The server snapshot cannot tell which client width or scrollbar to use. Adapt to content and nesting within those limits.
+The [renderer](https://github.com/herdrdev/herdr/blob/v0.9.5/src/client/shell/sidebar.rs#L705-L768) indents continuation lines by three or eight cells. At `sidebar_width = 30`, reserve one cell for a possible scrollbar. Use 23 cells for a primary Space and 18 for a linked worktree, leaving one unused cell when there is no scrollbar. The server snapshot omits the width. Use the local client's [saved preferences](https://github.com/herdrdev/herdr/blob/v0.9.5/src/client/shell/preferences.rs) keyed by the FNV-1a hash of the client socket path. Herdr saves on mouse release and clears the override on double-click. Watch the preference and config files during the existing subscription wait without extra idle CLI calls. Prefer the saved width over the configured width and use the shipped defaults if unavailable. All clients on one server share the same tokens.
 
 Reuse the session grouping and priority in `sessions.py`. Count each known tool, state and MR glyph as two cells, ASCII digits, punctuation and spaces as one. Validate the existing MR token against its numeric IID and seven known labels, mapping only the selected state to the spec's emoji. Keep GitLab selection in `mr_label`. Accept only a positive decimal `+N` from agy. Omit malformed inputs.
 
@@ -47,7 +47,7 @@ Derive the mixed token's TTL from the earliest included deadline minus current t
 
 ## Risks / Trade-offs
 
-- **Terminal differences** → Check both nesting levels, scrollbar states and MR-only leading padding in an isolated Herdr 0.9.5 session with Kitty. Document the 30-column assumption.
+- **Terminal differences** → Check both nesting levels, scrollbar states and MR-only leading padding in an isolated Herdr 0.9.5 session with Kitty. Check the shipped 18–36 column range and document the local preference dependency.
 - **Subscriber failure** → A mixed row may disappear at its earliest deadline until the subscriber restarts. Rebuild from authoritative sources on startup. Keep the original tokens usable for fallback.
 - **Migration order** → Old reporters lack deadlines. Update the reporters and restart the existing worker before switching the config. The next successful reports populate the new fields.
 

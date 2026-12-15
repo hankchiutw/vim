@@ -7,7 +7,7 @@ A Space with a GitLab merge request currently needs separate MR and session rows
 ## What Changes
 
 - Combine activity on the left with a right-aligned MR number and one semantic emoji on the right, for example `!421 ⏳`. Remove English state labels from the shared row.
-- Fit each row to the shipped 30-column sidebar. Tighten spacing first, then hide the complete MR number before giving up session detail. Preserve the status emoji.
+- Fit each row to the local sidebar width after a drag or reset. Tighten spacing first, then hide the complete MR number before giving up session detail. Preserve the status emoji.
 - Show activity alone when there is no MR, the aligned MR alone when there is no activity, and no row when both are absent.
 - Keep GitLab matching, state precedence, polling, session events and the independent lifetimes of MR and agy data intact.
 

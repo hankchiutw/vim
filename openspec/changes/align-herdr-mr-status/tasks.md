@@ -28,6 +28,11 @@
 - [x] 5.1 Run `python3 -m unittest discover -s tests` and `openspec validate align-herdr-mr-status --strict`. Record results and any unrelated failures in this change.
 - [x] 5.2 In isolated Herdr and Kitty at 30 columns, compare primary and linked rows with and without a scrollbar. Exercise mixed, compact, emoji-only, MR-only, activity-only and empty states. Record alignment, colors, expiry and recovery evidence with synthetic workspace data.
 
+## 6. Follow local sidebar resizes
+
+- [ ] 6.1 Recompute the shared row from the local endpoint's saved or configured width. Test widening, narrowing, reset, idle refresh, fallback, socket isolation and unchanged expiry.
+- [ ] 6.2 Document resize behavior, verify divider changes in isolated Herdr, and run the suite and strict validation.
+
 ## Verification
 
 - 1.1 passed in a named Herdr 0.9.5 session with a disposable Git repository and linked worktree. Kitty 0.50.0 measured U+2800 at one cell and each of 📝 💥 ❌ ⏳ ✅ 👀 🔀 at two. For each icon, the snapshot preserved U+2800 followed by 15 or 10 spaces and `!421 <icon>`. Kitty's screen contained the same tokens after 3 or 8 indentation cells. Both rows ended at column 26, with 23 and 18 cells of content respectively.
