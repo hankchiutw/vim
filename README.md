@@ -107,6 +107,22 @@ in agy's `statusLine.command` with `python3 /absolute/path/to/herdr_config/agy_s
 The expanded sidebar appends `+N` for running agy subagents across panes in each workspace.
 The suffix clears when the last finishes or after 15 minutes without a refresh.
 
+For Codex, Copilot and agy session states in Spaces, run these commands from this checkout
+with Herdr 0.9.5 or later on macOS or Linux. The plugin refreshes existing rows at
+server startup and on session events. The last command populates an already running server.
+
+```sh
+herdr plugin link "$PWD/herdr_config/session-status"
+herdr server reload-config
+python3 herdr_config/session-status/sessions.py
+```
+
+One row shows the Codex, GitHub Copilot and Antigravity icons in that order for
+tools with live sessions. The [Kitty font setup](#kitty-and-dotfiles) supplies the icons.
+States use ✋ for blocked, 🌓 for working, 🌕 for done, ❓ for unknown, and 🌑 for idle.
+In `🌓2`, the mint digit counts working sessions. The orange `+N` counts running agy
+subagents. Crowded rows prioritize blocked and working sessions.
+
 Setup installs [Auto Title](https://github.com/kryptamine/herdr-auto-title) for automatic tab/pane names,
 and [Herdr Worktrunk](https://github.com/devashish2203/herdr-worktrunk) for worktree actions.
 Missing Go and jq installed through system package manager; existing binaries preserved.

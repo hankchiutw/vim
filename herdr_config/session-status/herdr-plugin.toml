@@ -1,0 +1,41 @@
+id = "session-status"
+name = "Session Status"
+description = "Show Codex, Copilot and agy session states in Spaces"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+platforms = ["macos", "linux"]
+
+[[startup]]
+command = ["python3", "sessions.py"]
+
+[[events]]
+on = "pane.agent_detected"
+command = ["python3", "sessions.py"]
+
+[[events]]
+on = "pane.agent_status_changed"
+command = ["python3", "sessions.py"]
+
+[[events]]
+on = "pane.focused"
+command = ["python3", "sessions.py"]
+
+[[events]]
+on = "pane.moved"
+command = ["python3", "sessions.py"]
+
+[[events]]
+on = "pane.closed"
+command = ["python3", "sessions.py"]
+
+[[events]]
+on = "pane.exited"
+command = ["python3", "sessions.py"]
+
+[[events]]
+on = "tab.closed"
+command = ["python3", "sessions.py"]
+
+[[events]]
+on = "tab.moved"
+command = ["python3", "sessions.py"]
