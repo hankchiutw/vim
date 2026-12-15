@@ -215,6 +215,11 @@ INTERVAL = 60
 TTL_MS = 180000
 
 
+def has_mr_metadata(workspace):
+    tokens = workspace.get("tokens", {})
+    return "gitlab_mr" in tokens or "gitlab_mr_expires_at_ms" in tokens
+
+
 def socket_identity(path):
     try:
         info = os.stat(path)
@@ -251,7 +256,11 @@ class Worker:
     def report(self, workspace_id, value):
         if not self.active():
             return False
-        patch = ["--token", f"gitlab_mr={value}"] if value else ["--clear-token", "gitlab_mr"]
+        if value:
+            deadline = time.time_ns() // 1_000_000 + TTL_MS
+            patch = ["--token", f"gitlab_mr={value}", "--token", f"gitlab_mr_expires_at_ms={deadline}"]
+        else:
+            patch = ["--clear-token", "gitlab_mr", "--clear-token", "gitlab_mr_expires_at_ms"]
         self.herdr("workspace", "report-metadata", workspace_id,
                    "--source", PLUGIN, "--ttl-ms", str(TTL_MS), *patch)
         return True
@@ -262,7 +271,7 @@ class Worker:
         for workspace in snapshot["workspaces"]:
             key = workspace["workspace_id"]
             if initial[key] is None or (key in self.previous and initial[key] != self.previous[key]):
-                if workspace.get("tokens", {}).get("gitlab_mr") and not self.report(key, ""):
+                if has_mr_metadata(workspace) and not self.report(key, ""):
                     return
         results = lookup(initial)
         if not results:
@@ -280,7 +289,7 @@ class Worker:
                 if found is None:
                     continue
                 value = mr_label(checkout, found)
-            if value or workspace.get("tokens", {}).get("gitlab_mr"):
+            if value or has_mr_metadata(workspace):
                 if not self.report(key, value):
                     return
         self.previous = current

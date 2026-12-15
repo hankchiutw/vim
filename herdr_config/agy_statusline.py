@@ -9,6 +9,7 @@ from threading import Thread
 
 
 TOKEN = "agy_subagents"
+TTL_MS = 900_000
 
 
 def report_activity(payload, sequence):
@@ -20,8 +21,14 @@ def report_activity(payload, sequence):
 
     def report(scope, target, value, seq):
         patch = ["--clear-token", TOKEN] if value is None else ["--token", f"{TOKEN}={value}"]
+        if scope == "workspace":
+            if value is None:
+                patch += ["--clear-token", f"{TOKEN}_expires_at_ms"]
+            else:
+                deadline = time.time_ns() // 1_000_000 + TTL_MS
+                patch += ["--token", f"{TOKEN}_expires_at_ms={deadline}"]
         herdr(scope, "report-metadata", target, "--source", "agy-subagents",
-              "--seq", str(seq), "--ttl-ms", "900000", *patch)
+              "--seq", str(seq), "--ttl-ms", str(TTL_MS), *patch)
 
     try:
         agents = json.loads(payload).get("subagents") or []
