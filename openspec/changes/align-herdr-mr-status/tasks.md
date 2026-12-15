@@ -16,12 +16,12 @@
 
 - [x] 3.1 Add the metadata subscription and startup and start-action entries under `herdr_config/session-status/`. Test initial reconciliation, repeated starts, two server sockets, disable, unlink, socket replacement and recovery after a lost event stream.
 - [x] 3.2 Serialize display updates from authoritative snapshots and skip unchanged patches. Test interleaved pane moves, MR changes, agy clears, unchanged source renewals, expiry without pane events and the subscriber's own writes. Assert convergence without repeated writes or extra GitLab requests.
-- [ ] 3.3 Document the shared row's dependency on `session-status`, fresh reporter deadlines and startup order in `README.md`. Exercise the documented commands against an isolated running server and check that the original custom tokens remain available.
+- [x] 3.3 Document the shared row's dependency on `session-status`, fresh reporter deadlines and startup order in `README.md`. Exercise the documented commands against an isolated running server and check that the original custom tokens remain available.
 
 ## 4. Switch the shipped layout
 
-- [ ] 4.1 Replace the two status rows in `herdr_config/config.toml` with the shared row and conditional styling. Verify Herdr loads it, missing groups leave no separator or empty row, and workspace, Git and sidebar width settings remain intact.
-- [ ] 4.2 Update the README examples, emoji legend, spacing order, color trade-off, width limit and rollback instructions. Compare the examples with the tested output and verify restoring the original configuration works in the isolated session.
+- [x] 4.1 Replace the two status rows in `herdr_config/config.toml` with the shared row and conditional styling. Verify Herdr loads it, missing groups leave no separator or empty row, and workspace, Git and sidebar width settings remain intact.
+- [x] 4.2 Update the README examples, emoji legend, spacing order, color trade-off, width limit and rollback instructions. Compare the examples with the tested output and verify restoring the original configuration works in the isolated session.
 
 ## 5. Integration verification
 
@@ -35,3 +35,4 @@
 - 1.2, 1.3 and 2.3 passed 13 session and display tests. Exact strings cover both budgets, a one-cell overflow, partial spacing, whole counts and restoration. With a fake clock, fresh session activity left the MR deadline unchanged and MR renewals left the agy deadline unchanged.
 - 3.1 and 3.2 passed the 22-test session suite. It covers two socket identities, replacement, a lost stream followed by a new subscription, failed writes, echo suppression, and changes during a write. Three start actions left one subscriber. A second named server ran both startup entries and rendered its own MR. Unlink stopped its subscriber while the first kept running.
 - Herdr emitted no metadata event for an identical token. The subscriber also checks the snapshot every 15 seconds in case the compact source hides a change. The synthetic GitLab log showed one project query per minute. A real pane move and agy clear left the MR in the parent and moved Codex activity to the child without a GitLab call.
+- 3.3, 4.1 and 4.2 passed on the running test server. The README link, refresh and action commands produced `agent_sessions`, `gitlab_mr`, `agy_subagents`, both expiry fields and the shared row. All four examples match tested strings. The rollback snippet restored the original config byte for byte. Reload showed `!421 📝 Draft` above `♓🌓 · +12`. Applying the new config again showed one row. Both reloads returned no diagnostics.
