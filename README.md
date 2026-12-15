@@ -102,6 +102,11 @@ Existing skill files are preserved on reruns.
 Existing custom config blocks setup; back up or move first, then rerun.
 Reload with `herdr server reload-config`. UI edits may change repo-backed config through symlink.
 
+To show running Antigravity CLI subagents in Spaces, prefix the existing renderer
+in agy's `statusLine.command` with `python3 /absolute/path/to/herdr_config/agy_statusline.py`.
+The expanded sidebar appends `+N` for running agy subagents across panes in each workspace.
+The suffix clears when the last finishes or after 15 minutes without a refresh.
+
 Setup installs [Auto Title](https://github.com/kryptamine/herdr-auto-title) for automatic tab/pane names,
 and [Herdr Worktrunk](https://github.com/devashish2203/herdr-worktrunk) for worktree actions.
 Missing Go and jq installed through system package manager; existing binaries preserved.
