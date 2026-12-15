@@ -8,9 +8,9 @@
 
 ## 2. Refresh and display the MR row
 
-- [ ] 2.1 Add the plugin manifest, startup hook and start action. Test immediate startup, 60-second polling independent of agent activity, repeated starts, separate servers and worker exit on disable, unlink or socket replacement.
-- [ ] 2.2 Report only `gitlab_mr` with a 180-second lease. Verify with mocked Herdr calls that unchanged matches renew, stale responses are discarded after branch changes, confirmed misses clear, failed queries do not renew and unrelated tokens survive.
-- [ ] 2.3 Add the optional row in `herdr_config/config.toml`. Document prerequisites, authentication, activation, states, pruning limits and rollback in `README.md`. Run `python3 -m unittest discover -s tests -p 'test_herdr*.py'` and `python3 -m unittest discover -s tests -p 'test_agy_statusline.py'` to check the new and existing reporters.
+- [x] 2.1 Add the plugin manifest, startup hook and start action. Test immediate startup, 60-second polling independent of agent activity, repeated starts, separate servers and worker exit on disable, unlink or socket replacement.
+- [x] 2.2 Report only `gitlab_mr` with a 180-second lease. Verify with mocked Herdr calls that unchanged matches renew, stale responses are discarded after branch changes, confirmed misses clear, failed queries do not renew and unrelated tokens survive.
+- [x] 2.3 Add the optional row in `herdr_config/config.toml`. Document prerequisites, authentication, activation, states, pruning limits and rollback in `README.md`. Run `python3 -m unittest discover -s tests -p 'test_herdr*.py'` and `python3 -m unittest discover -s tests -p 'test_agy_statusline.py'` to check the new and existing reporters.
 
 ## 3. Verify the complete integration
 
@@ -20,3 +20,4 @@
 ## Verification
 
 - 1.1–1.3 passed all nine checkout, GraphQL and label tests. A real Git fixture with a tag named after the branch caught an ambiguous ref. Missing fields in a pipeline or source project fail that lookup without clearing the MR or blocking other projects.
+- 2.1 to 2.3 passed 22 Herdr tests and two agy status line tests. The manifest starts the same command on startup and manual invocation. Parsing the sidebar TOML confirmed that removing the new row restores the previous config exactly. The worker uses a monotonic deadline to include query time in each minute.

@@ -1,10 +1,15 @@
+import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
+import sys
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
@@ -71,9 +76,9 @@ def remote_project(remote, hosts):
             url = urlsplit(remote)
             if url.scheme not in ("https", "ssh") or url.query or url.fragment or url.password:
                 return None
-            host = url.hostname
-            if url.scheme == "https" and url.port not in (None, 443):
-                host = f"{host}:{url.port}"
+            host, port = url.hostname, url.port
+            if url.scheme == "https" and port not in (None, 443):
+                host = f"{host}:{port}"
             path = url.path.lstrip("/")
         else:
             match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", remote)
@@ -203,3 +208,125 @@ def mr_label(checkout, results):
     else:
         status = "⚪ Open"
     return f"!{mr.iid} {status}"
+
+
+PLUGIN = "gitlab-mr-status"
+INTERVAL = 60
+TTL_MS = 180000
+
+
+def socket_identity(path):
+    try:
+        info = os.stat(path)
+        return (info.st_dev, info.st_ino) if stat.S_ISSOCK(info.st_mode) else None
+    except OSError:
+        return None
+
+
+class Worker:
+    def __init__(self, binary, socket_path, identity):
+        self.binary = binary
+        self.socket_path = socket_path
+        self.identity = identity
+        self.hosts = set()
+        self.previous = {}
+
+    def herdr(self, *args):
+        response = command([self.binary, *args], timeout=4)
+        response.check_returncode()
+        return response.stdout
+
+    def active(self):
+        if socket_identity(self.socket_path) != self.identity:
+            return False
+        try:
+            plugins = json.loads(self.herdr("plugin", "list", "--plugin", PLUGIN, "--json"))["result"]["plugins"]
+            return any(plugin["plugin_id"] == PLUGIN and plugin["enabled"] is True for plugin in plugins)
+        except ERRORS:
+            return False
+
+    def snapshot(self):
+        return json.loads(self.herdr("api", "snapshot"))["result"]["snapshot"]
+
+    def report(self, workspace_id, value):
+        if not self.active():
+            return False
+        patch = ["--token", f"gitlab_mr={value}"] if value else ["--clear-token", "gitlab_mr"]
+        self.herdr("workspace", "report-metadata", workspace_id,
+                   "--source", PLUGIN, "--ttl-ms", str(TTL_MS), *patch)
+        return True
+
+    def refresh(self):
+        snapshot = self.snapshot()
+        initial = checkouts(snapshot, self.hosts)
+        for workspace in snapshot["workspaces"]:
+            key = workspace["workspace_id"]
+            if initial[key] is None or (key in self.previous and initial[key] != self.previous[key]):
+                if workspace.get("tokens", {}).get("gitlab_mr") and not self.report(key, ""):
+                    return
+        results = lookup(initial)
+        if not results:
+            self.previous = initial
+            return
+        snapshot = self.snapshot()
+        current = checkouts(snapshot, self.hosts)
+        for workspace in snapshot["workspaces"]:
+            key = workspace["workspace_id"]
+            checkout = current[key]
+            if checkout is None or checkout != initial.get(key):
+                value = ""
+            else:
+                found = results[checkout.host, checkout.project]
+                if found is None:
+                    continue
+                value = mr_label(checkout, found)
+            if value or workspace.get("tokens", {}).get("gitlab_mr"):
+                if not self.report(key, value):
+                    return
+        self.previous = current
+
+    def run(self):
+        while self.active():
+            deadline = time.monotonic() + INTERVAL
+            if not self.hosts:
+                self.hosts = authenticated_hosts()
+            if self.hosts:
+                try:
+                    self.refresh()
+                except ERRORS:
+                    pass
+            time.sleep(max(0, deadline - time.monotonic()))
+
+
+def run_worker(binary, socket_path, identity, state_dir):
+    if socket_identity(socket_path) != identity:
+        return
+    Path(state_dir).mkdir(parents=True, exist_ok=True)
+    with open(Path(state_dir) / f"{identity[0]}-{identity[1]}.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        Worker(binary, socket_path, identity).run()
+
+
+def main():
+    socket_path = os.environ.get("HERDR_SOCKET_PATH")
+    state_dir = os.environ.get("HERDR_PLUGIN_STATE_DIR")
+    if not socket_path or not state_dir:
+        return
+    identity = socket_identity(socket_path)
+    if identity is None:
+        return
+    binary = os.environ.get("HERDR_BIN_PATH") or "herdr"
+    if len(sys.argv) == 4 and sys.argv[1] == "worker":
+        expected = (int(sys.argv[2]), int(sys.argv[3]))
+        run_worker(binary, socket_path, expected, state_dir)
+    elif sys.argv[1:] == ["start"]:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "worker", *map(str, identity)],
+                         start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    main()

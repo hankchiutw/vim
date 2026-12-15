@@ -137,6 +137,51 @@ herdr plugin action invoke herdr.auto-title.restart
 
 Plugin registration/settings, logs, sockets, session data stay local.
 
+### GitLab MR status
+
+This optional plugin adds one row between the branch and agent activity in expanded Spaces.
+Use Herdr 0.9.5+, Python 3.9+, Git, and [glab](https://gitlab.com/gitlab-org/cli) on macOS or Linux.
+Make sure the Herdr server can find these tools on its `PATH`.
+
+Sign in to each GitLab host with `glab auth login --hostname <host>`.
+The shipped config includes the row. For a custom config, insert `["$gitlab_mr"]`
+after `["branch", "git_status"]` in the `rows` array under `[ui.sidebar.spaces]`.
+
+Run these commands from this checkout to enable the plugin on a running server.
+
+```sh
+herdr plugin link "$PWD/herdr_config/gitlab-mr-status"
+herdr server reload-config
+herdr plugin action invoke gitlab-mr-status.start
+```
+
+Each server starts one worker automatically on subsequent launches. It checks
+authenticated hosts at startup and queries GitLab every minute, once per project
+per page. The plugin never fetches Git refs or writes to GitLab.
+
+A row such as `!421 📝 Draft` shows the open MR for the same project and branch
+on `origin`. The first applicable state wins in this order.
+
+| State | Meaning |
+| --- | --- |
+| 📝 Draft | The author marked the MR as a draft. |
+| ⚠️ Conflict | GitLab reports a merge conflict. |
+| 🔴 CI Failed | The MR head pipeline failed. |
+| 🟡 CI Running | The pipeline is queued or running. |
+| 🟢 Ready | GitLab reports that the MR can merge. |
+| ⚪ Open | Includes passed CI with pending approval. |
+
+Without an open MR, 🟣 Merged requires the MR source commit to match local HEAD.
+Ties favor the most recently updated MR, then the highest MR number.
+Detached checkouts and branches without a matching `origin` tracking ref have no row.
+Pruning that ref hides even a merged MR.
+
+To stop polling, run `herdr plugin disable gitlab-mr-status` or
+`herdr plugin unlink gitlab-mr-status`. The worker exits at its next check.
+Rows expire three minutes after the last successful report, including during outages.
+To pick up a new host, disable the plugin, wait for the worker to exit, then run
+`herdr plugin enable gitlab-mr-status` and repeat the start action.
+
 ### Worktrunk
 
 [Worktrunk](https://github.com/max-sixty/worktrunk): system package manager first; official release installer fallback into `~/.local/bin`.
