@@ -1,4 +1,5 @@
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -73,8 +74,18 @@ def source(mr="!421 🟡 CI Running", subagents=""):
 
 
 class DisplayTest(unittest.TestCase):
-    def render(self, counts=None, nested=True, tokens=None, now=NOW):
-        return display.display(Counter(counts or {}), nested, source() if tokens is None else tokens, now)
+    def render(self, counts=None, nested=True, tokens=None, now=NOW, width=30):
+        return display.display(Counter(counts or {}), nested, source() if tokens is None else tokens, now, width)
+
+    def test_resize_keeps_mixed_and_mr_only_rows_at_the_same_edge(self):
+        for counts in (None, {("codex", "working"): 1}):
+            for nested, indent in [(True, 8), (False, 3)]:
+                for width in range(18, 37):
+                    text, deadline = self.render(counts, nested, width=width)["space_status"]
+                    self.assertEqual(indent + display.cells(text), width - 4)
+                    self.assertTrue(text.endswith("⏳"))
+                    self.assertEqual(deadline, NOW + 180000)
+        self.assertEqual(self.render({("codex", "working"): 1}, width=18)["space_status"][0], "♓🌓⏳")
 
     def test_all_seven_states_and_mr_only_alignment(self):
         for label, icon in [("📝 Draft", "📝"), ("⚠️ Conflict", "💥"), ("🔴 CI Failed", "❌"),
@@ -168,8 +179,9 @@ class DisplayTest(unittest.TestCase):
 
 
 class FakeWorker(subscriber.Worker):
-    def __init__(self):
-        super().__init__("herdr-test", "/fake/socket", (1, 2))
+    def __init__(self, root):
+        super().__init__("herdr-test", "/fake/socket", (1, 2), root / "plugins/session-status")
+        self.config = root / "config.toml"
         self.snapshot = {"agents": [], "workspaces": [{"workspace_id": "w", "tokens": source()}]}
         self.reports = []
         self.plugins = [{"plugin_id": "session-status", "enabled": True}]
@@ -203,7 +215,54 @@ class SubscriberTest(unittest.TestCase):
         self.identity = identity.start()
         self.addCleanup(clock.stop)
         self.addCleanup(identity.stop)
-        self.worker = FakeWorker()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.worker = FakeWorker(Path(directory.name))
+        self.worker.preferences.parent.mkdir()
+
+    def test_saved_width_is_local_to_client_socket_and_invalid_values_fall_back(self):
+        path = self.worker.preferences
+        self.assertEqual(path.name, "local-3a0c7b6028ddd917.json")
+        path.with_name("local-5ade37ef5de22a73.json").write_text('{"sidebar_width":36}')
+        for data in ('{}', '[]', '{', '{"sidebar_width":true}', '{"sidebar_width":"36"}'):
+            path.write_text(data)
+            self.assertEqual(self.worker.sidebar_width(), 30)
+        if sys.version_info >= (3, 11):
+            self.worker.config.write_text("[ui]\nsidebar_width = 27\nsidebar_max_width = 40\n")
+            self.assertEqual(self.worker.sidebar_width(), 27)
+            path.write_text('{"sidebar_width":44}')
+            self.assertEqual(self.worker.sidebar_width(), 40)
+
+    def test_idle_resize_and_reset_without_metadata_events(self):
+        worker = self.worker
+        worker.snapshot["workspaces"][0]["worktree"] = {"is_linked_worktree": True}
+        worker.snapshot["agents"] = [{"workspace_id": "w", "agent": "codex", "agent_status": "working"}]
+        connection = mock.MagicMock()
+        connection.__enter__.return_value = connection
+        stream = connection.makefile.return_value.__enter__.return_value
+        stream.readline.return_value = b'{"result":{"type":"subscription_started"}}\n'
+        worker.preferences.write_text('{"sidebar_width":36}')
+
+        def resize(readers, writers, errors, timeout):
+            self.assertLessEqual(timeout, 0.5)
+            self.clock.return_value += 1
+            if self.clock.return_value == NOW / 1000 + 1:
+                worker.preferences.write_text('{"sidebar_width":18}')
+                os.utime(worker.preferences, (1, 1))
+                self.assertEqual(display.cells(worker.snapshot["workspaces"][0]["tokens"]["space_status"]), 24)
+            elif self.clock.return_value == NOW / 1000 + 2:
+                self.assertIn("space_status=♓🌓⏳", worker.reports[-1])
+                worker.preferences.write_text('{}')
+            else:
+                worker.plugins.clear()
+                worker.preferences.unlink()
+            return [], [], []
+
+        with mock.patch.object(subscriber.socket, "socket", return_value=connection), \
+             mock.patch.object(subscriber.select, "select", side_effect=resize):
+            worker.listen()
+        self.assertIn("space_status=♓🌓       !421 ⏳", worker.reports[-1])
+        self.assertEqual([args[-1] for args in worker.reports], ["180000", "179000", "178000"])
 
     def test_initial_reconciliation_echo_and_unchanged_renewal(self):
         self.worker.reconcile()

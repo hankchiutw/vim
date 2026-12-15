@@ -49,10 +49,10 @@ def reduce_activity(grouped):
             del grouped[tool]
 
 
-def display(counts, nested, tokens, now):
+def display(counts, nested, tokens, now, width):
     """Return each display token's text and absolute expiry in milliseconds."""
-    # shortcut: budgets assume sidebar_width = 30, revisit if clients expose their width.
-    budget = 18 if nested else 23
+    # Indent by 3 or 8 cells. Reserve two trailing cells, scrollbar and divider.
+    budget = min(80, max(0, width - (12 if nested else 7)))  # Herdr caps tokens at 80 characters.
     grouped = groups(counts)
     mr, mr_deadline = leased(tokens, "gitlab_mr", now)
     match = re.fullmatch(r"(![1-9][0-9]*) (.+)", mr)
@@ -61,7 +61,7 @@ def display(counts, nested, tokens, now):
     if not re.fullmatch(r"\+[1-9][0-9]*", subagents) or len(subagents) > budget - (2 if icon else 0):
         subagents, sub_deadline = "", None
 
-    if not icon:
+    if not icon or budget < 2:
         # Herdr inserts " · " between two nonempty tokens.
         available = budget - (len(subagents) + 3 if subagents else 0)
         while (left := fit_activity(grouped, "", max(0, available))) is None:

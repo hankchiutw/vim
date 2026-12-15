@@ -9,6 +9,9 @@ import sys
 import time
 from pathlib import Path
 
+if sys.version_info >= (3, 11):
+    import tomllib
+
 from display import display
 from sessions import session_counts
 
@@ -31,12 +34,53 @@ def socket_identity(path):
         return None
 
 
+def client_preferences(socket_path, state_dir):
+    # Herdr 0.9.5 keys local preferences by the FNV-1a hash of the client socket.
+    api = Path(socket_path)
+    client = api.with_name(api.stem + "-client.sock")
+    key = 0xcbf29ce484222325
+    for byte in os.fsencode(client):
+        key = (key ^ byte) * 0x100000001b3 & 0xffffffffffffffff
+    return Path(state_dir).parents[1] / "client-shell" / f"local-{key:016x}.json"
+
+
+def modified(path):
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 class Worker:
-    def __init__(self, binary, socket_path, identity):
+    def __init__(self, binary, socket_path, identity, state_dir):
         self.binary = binary
         self.socket_path = socket_path
         self.identity = identity
         self.previous = {}
+        self.preferences = client_preferences(socket_path, state_dir)
+        config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+        self.config = Path(os.environ.get("HERDR_CONFIG_PATH", config_home / "herdr/config.toml"))
+
+    def sidebar_width(self):
+        width, low, high = 30, 18, 36
+        # shortcut: use shipped defaults on Python 3.9–3.10 until tomllib is required.
+        if sys.version_info >= (3, 11):
+            try:
+                with self.config.open("rb") as file:
+                    ui = tomllib.load(file)["ui"]
+                values = (ui.get("sidebar_width", width), ui.get("sidebar_min_width", low),
+                          ui.get("sidebar_max_width", high))
+                if all(type(n) is int and 0 < n <= 65535 for n in values) and values[1] <= values[2]:
+                    width, low, high = values
+            except (OSError, ValueError, KeyError, AttributeError):
+                pass
+        try:
+            saved = json.loads(self.preferences.read_bytes())["sidebar_width"]
+            if type(saved) is int and 0 < saved <= 65535:
+                width = saved
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return max(low, min(width, high))
 
     def herdr(self, *args):
         return subprocess.check_output([self.binary, *args], timeout=4)
@@ -48,6 +92,7 @@ class Worker:
         return any(plugin["plugin_id"] == PLUGIN and plugin["enabled"] is True for plugin in plugins)
 
     def reconcile(self):
+        width = self.sidebar_width()
         snapshot = json.loads(self.herdr("api", "snapshot"))["result"]["snapshot"]
         counts = session_counts(snapshot)
         now = int(time.time() * 1000)
@@ -57,7 +102,7 @@ class Worker:
             workspace_id = workspace["workspace_id"]
             tokens = workspace.get("tokens", {})
             nested = (workspace.get("worktree") or {}).get("is_linked_worktree", False)
-            for key, intended in display(counts[workspace_id], nested, tokens, now).items():
+            for key, intended in display(counts[workspace_id], nested, tokens, now, width).items():
                 text, deadline = intended
                 cache_key = (workspace_id, key)
                 live.add(cache_key)
@@ -92,14 +137,19 @@ class Worker:
                 raise ValueError("Subscription was not accepted")
 
             while self.active():
+                layout = modified(self.preferences), modified(self.config)
                 deadline = self.reconcile()
                 if deadline is None:
                     return
-                timeout = max(0, deadline / 1000 - time.time())
-                # A batch invalidates the snapshot. Herdr closes the stream on events_lost.
-                ready, _, _ = select.select([connection], [], [], timeout)
-                if ready and not connection.recv(65536):
-                    raise ConnectionError("Subscription disconnected")
+                # Divider drags update client preferences without a server event.
+                while (timeout := deadline / 1000 - time.time()) > 0:
+                    ready, _, _ = select.select([connection], [], [], min(timeout, 0.5))
+                    if ready:
+                        if not connection.recv(65536):
+                            raise ConnectionError("Subscription disconnected")
+                        break
+                    if layout != (modified(self.preferences), modified(self.config)):
+                        break
 
     def run(self):
         while socket_identity(self.socket_path) == self.identity:
@@ -121,7 +171,7 @@ def run_worker(binary, socket_path, identity, state_dir):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        Worker(binary, socket_path, identity).run()
+        Worker(binary, socket_path, identity, state_dir).run()
 
 
 def main():

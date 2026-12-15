@@ -30,7 +30,7 @@
 
 ## 6. Follow local sidebar resizes
 
-- [ ] 6.1 Recompute the shared row from the local endpoint's saved or configured width. Test widening, narrowing, reset, idle refresh, fallback, socket isolation and unchanged expiry.
+- [x] 6.1 Recompute the shared row from the local endpoint's saved or configured width. Test widening, narrowing, reset, idle refresh, fallback, socket isolation and unchanged expiry.
 - [ ] 6.2 Document resize behavior, verify divider changes in isolated Herdr, and run the suite and strict validation.
 
 ## Verification
@@ -44,3 +44,4 @@
 - 5.1 passed `openspec validate align-herdr-mr-status --strict`. With `TMPDIR="$(cd "$TMPDIR" && pwd -P)"`, `python3 -m unittest discover -s tests` ran 87 tests, 86 passed and the zoxide test skipped because the binary was unavailable. The default macOS /var symlink caused the legacy init.vim migration test to fail on both c12c0b1 and this branch. The physical temporary directory fixed the test setup without installer changes. All 44 Herdr and agy tests passed again after review.
 - 5.2 passed with controlled input in Herdr 0.9.5 and Kitty 0.50.0 at sidebar width 30. With two Spaces and again with 16 extra Spaces forcing a scrollbar, Kitty captured the mixed, compact, icon-only and MR-only rows ending at column 26. ANSI output showed #7f849c for numbered text, #94e2d5 for activity and #fab387 for separate +12. A lone group had no separator and empty rows disappeared. Workspace names, the main branch and linked indentation were unchanged.
 - With short synthetic TTLs, an unchanged MR renewal survived its old deadline. On expiry the row became `♓🌓 · +12`, then `♓🌓` without a pane event. With the subscriber disabled, the mixed token expired at the earlier agy deadline. Restart rebuilt the row with the newer draft MR.
+- 6.1 passed all 25 session tests under Python 3.9.6 and 3.15.2. Tests cover every shipped width (18–36), endpoint-specific preferences, reset and invalid values. The idle subscriber test observed 180, 179 and 178 seconds remaining across redraws without any event.
