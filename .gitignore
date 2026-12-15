@@ -1,5 +1,6 @@
 *.sw?
 tags
+__pycache__/
 .aider*
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).

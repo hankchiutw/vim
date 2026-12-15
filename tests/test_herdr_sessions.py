@@ -1,11 +1,16 @@
+import json
+import socket
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "herdr_config/session-status"))
 import display
+import subscriber
 from sessions import changes
 sys.path.pop(0)
 
@@ -160,3 +165,183 @@ class DisplayTest(unittest.TestCase):
         self.assertIn("♓🌓", text)
         self.assertNotIn("1000", text)
         self.assertNotIn("…", text)
+
+
+class FakeWorker(subscriber.Worker):
+    def __init__(self):
+        super().__init__("herdr-test", "/fake/socket", (1, 2))
+        self.snapshot = {"agents": [], "workspaces": [{"workspace_id": "w", "tokens": source()}]}
+        self.reports = []
+        self.plugins = [{"plugin_id": "session-status", "enabled": True}]
+        self.after_report = None
+
+    def herdr(self, *args):
+        if args[:2] == ("api", "snapshot"):
+            return json.dumps({"result": {"snapshot": self.snapshot}})
+        if args[:2] == ("plugin", "list"):
+            return json.dumps({"result": {"plugins": self.plugins}})
+        if args[:2] != ("workspace", "report-metadata"):
+            raise AssertionError(args)
+        self.reports.append(args)
+        tokens = next(w["tokens"] for w in self.snapshot["workspaces"] if w["workspace_id"] == args[2])
+        if "--token" in args:
+            key, value = args[args.index("--token") + 1].split("=", 1)
+            tokens[key] = value
+        else:
+            tokens.pop(args[args.index("--clear-token") + 1], None)
+        if self.after_report:
+            callback, self.after_report = self.after_report, None
+            callback()
+        return ""  # Herdr 0.9.5 succeeds without stdout.
+
+
+class SubscriberTest(unittest.TestCase):
+    def setUp(self):
+        clock = mock.patch.object(subscriber.time, "time", return_value=NOW / 1000)
+        identity = mock.patch.object(subscriber, "socket_identity", return_value=(1, 2))
+        self.clock = clock.start()
+        self.identity = identity.start()
+        self.addCleanup(clock.stop)
+        self.addCleanup(identity.stop)
+        self.worker = FakeWorker()
+
+    def test_initial_reconciliation_echo_and_unchanged_renewal(self):
+        self.worker.reconcile()
+        self.assertEqual(len(self.worker.reports), 1)
+        self.assertIn("180000", self.worker.reports[-1])
+        self.worker.reconcile()
+        self.assertEqual(len(self.worker.reports), 1)
+        self.clock.return_value += 60
+        self.worker.snapshot["workspaces"][0]["tokens"]["gitlab_mr_expires_at_ms"] = str(NOW + 240000)
+        self.worker.reconcile()
+        self.assertEqual(len(self.worker.reports), 2)
+        self.assertIn("180000", self.worker.reports[-1])
+        self.worker.reconcile()
+        self.assertEqual(len(self.worker.reports), 2)
+
+    def test_events_cannot_renew_old_deadlines_and_expiry_restores_activity(self):
+        self.worker.snapshot["agents"] = [{"workspace_id": "w", "agent": "codex", "agent_status": "working"}]
+        self.worker.reconcile()
+        self.clock.return_value += 179
+        self.worker.snapshot["agents"][0]["agent_status"] = "blocked"
+        self.worker.reconcile()
+        self.assertIn("1000", self.worker.reports[-1])
+        self.clock.return_value += 1
+        self.worker.reconcile()
+        self.assertEqual(self.worker.snapshot["workspaces"][0]["tokens"]["space_status"], "♓✋")
+        self.assertNotIn("--ttl-ms", self.worker.reports[-1])
+
+    def test_interleaved_move_mr_change_and_agy_clear_converge(self):
+        self.worker.snapshot["workspaces"].append({"workspace_id": "child", "tokens": source("!3 ⚪ Open", "+2")})
+        self.worker.snapshot["agents"] = [{"workspace_id": "w", "agent": "codex", "agent_status": "working"}]
+
+        def changed():
+            self.worker.snapshot["agents"][0]["workspace_id"] = "child"
+            tokens = self.worker.snapshot["workspaces"][1]["tokens"]
+            tokens["gitlab_mr"] = "!3 🟢 Ready"
+            tokens.pop("agy_subagents")
+
+        self.worker.after_report = changed
+        self.worker.reconcile()
+        self.worker.reconcile()
+        parent, child = self.worker.snapshot["workspaces"]
+        self.assertNotIn("♓", parent["tokens"]["space_status"])
+        self.assertIn("♓🌓", child["tokens"]["space_status"])
+        self.assertTrue(child["tokens"]["space_status"].endswith("!3 ✅"))
+        self.assertNotIn("+2", child["tokens"]["space_status"])
+        count = len(self.worker.reports)
+        self.worker.reconcile()
+        self.assertEqual(len(self.worker.reports), count)
+
+    def test_display_expiry_and_agy_clear_are_repaired(self):
+        tokens = self.worker.snapshot["workspaces"][0]["tokens"]
+        tokens.update(source("", "+2"))
+        self.worker.reconcile()
+        tokens.pop("space_subagents")
+        self.worker.reconcile()
+        self.assertEqual(tokens["space_subagents"], "+2")
+        tokens.pop("agy_subagents")
+        self.worker.reconcile()
+        self.assertNotIn("space_subagents", tokens)
+
+    def test_disabled_unlinked_replaced_servers_stop_before_writes(self):
+        for plugins in [[], [{"plugin_id": "session-status", "enabled": False}]]:
+            self.worker.plugins = plugins
+            self.assertIsNone(self.worker.reconcile())
+            self.assertEqual(self.worker.reports, [])
+        self.worker.plugins = [{"plugin_id": "session-status", "enabled": True}]
+        for identity in [None, (1, 3)]:
+            self.identity.return_value = identity
+            self.assertFalse(self.worker.active())
+            with mock.patch.object(self.worker, "listen") as listen:
+                self.worker.run()
+                listen.assert_not_called()
+
+    def test_stream_loss_resubscribes_before_rebuilding_from_the_latest_snapshot(self):
+        first, second = mock.MagicMock(), mock.MagicMock()
+        for connection in (first, second):
+            connection.__enter__.return_value = connection
+            stream = connection.makefile.return_value.__enter__.return_value
+            stream.readline.return_value = b'{"result":{"type":"subscription_started"}}\n'
+        first.recv.side_effect = [b'{"error":{"code":"events_lost"}}\n', b'']
+
+        def reconnect(*args):
+            self.assertEqual(len(self.worker.reports), 1)
+            self.worker.snapshot["workspaces"][0]["tokens"]["gitlab_mr"] = "!421 📝 Draft"
+            self.worker.after_report = self.worker.plugins.clear
+
+        with mock.patch.object(subscriber.socket, "socket", side_effect=[first, second]), \
+             mock.patch.object(subscriber.select, "select", return_value=([True], [], [])), \
+             mock.patch.object(subscriber.time, "sleep", side_effect=reconnect):
+            self.worker.run()
+        for connection in (first, second):
+            request = json.loads(connection.sendall.call_args.args[0])
+            self.assertEqual(request["method"], "events.subscribe")
+            self.assertIn({"type": "workspace.metadata_updated"}, request["params"]["subscriptions"])
+        self.assertEqual(len(self.worker.reports), 2)
+        self.assertTrue(self.worker.snapshot["workspaces"][0]["tokens"]["space_status"].endswith("!421 📝"))
+
+    def test_failed_write_is_retried(self):
+        original = self.worker.herdr
+
+        def failed(*args):
+            if args[:2] == ("workspace", "report-metadata"):
+                raise OSError("temporarily unavailable")
+            return original(*args)
+
+        with mock.patch.object(self.worker, "herdr", side_effect=failed):
+            with self.assertRaises(OSError):
+                self.worker.reconcile()
+        self.worker.reconcile()
+        self.assertEqual(len(self.worker.reports), 1)
+
+    def test_per_server_lock_blocks_repeated_start_but_allows_second_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ran = []
+
+            def running(worker):
+                ran.append(worker.socket_path)
+                if worker.socket_path == "first":
+                    subscriber.run_worker("herdr", "first", (1, 2), directory)
+                    subscriber.run_worker("herdr", "second", (1, 3), directory)
+
+            self.identity.side_effect = lambda path: (1, 2) if path == "first" else (1, 3)
+            with mock.patch.object(subscriber.Worker, "run", running):
+                subscriber.run_worker("herdr", "first", (1, 2), directory)
+            self.assertEqual(ran, ["first", "second"])
+
+
+class SocketIdentityTest(unittest.TestCase):
+    def test_socket_replacement_and_non_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "server.sock"
+            with socket.socket(socket.AF_UNIX) as first, socket.socket(socket.AF_UNIX) as second:
+                first.bind(str(path))
+                identity = subscriber.socket_identity(path)
+                self.assertIsNotNone(identity)
+                path.unlink()
+                second.bind(str(path))
+                self.assertNotEqual(subscriber.socket_identity(path), identity)
+            path.unlink()
+            path.write_text("not a socket")
+            self.assertIsNone(subscriber.socket_identity(path))

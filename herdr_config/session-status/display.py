@@ -1,5 +1,3 @@
-"""Fit trusted session counts and leased source tokens into one Space row."""
-
 import re
 
 from sessions import STATES, TOOLS, groups

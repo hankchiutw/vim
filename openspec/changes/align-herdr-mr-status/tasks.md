@@ -14,8 +14,8 @@
 
 ## 3. Refresh the shared row
 
-- [ ] 3.1 Add the metadata subscription and startup and start-action entries under `herdr_config/session-status/`. Test initial reconciliation, repeated starts, two server sockets, disable, unlink, socket replacement and recovery after a lost event stream.
-- [ ] 3.2 Serialize display updates from authoritative snapshots and skip unchanged patches. Test interleaved pane moves, MR changes, agy clears, unchanged source renewals, expiry without pane events and the subscriber's own writes. Assert convergence without repeated writes or extra GitLab requests.
+- [x] 3.1 Add the metadata subscription and startup and start-action entries under `herdr_config/session-status/`. Test initial reconciliation, repeated starts, two server sockets, disable, unlink, socket replacement and recovery after a lost event stream.
+- [x] 3.2 Serialize display updates from authoritative snapshots and skip unchanged patches. Test interleaved pane moves, MR changes, agy clears, unchanged source renewals, expiry without pane events and the subscriber's own writes. Assert convergence without repeated writes or extra GitLab requests.
 - [ ] 3.3 Document the shared row's dependency on `session-status`, fresh reporter deadlines and startup order in `README.md`. Exercise the documented commands against an isolated running server and check that the original custom tokens remain available.
 
 ## 4. Switch the shipped layout
@@ -33,3 +33,5 @@
 - 1.1 passed in a named Herdr 0.9.5 session with a disposable Git repository and linked worktree. Kitty 0.50.0 measured U+2800 at one cell and each of 📝 💥 ❌ ⏳ ✅ 👀 🔀 at two. For each icon, the snapshot preserved U+2800 followed by 15 or 10 spaces and `!421 <icon>`. Kitty's screen contained the same tokens after 3 or 8 indentation cells. Both rows ended at column 26, with 23 and 18 cells of content respectively.
 - 2.1 and 2.2 passed 20 GitLab tests and two agy wrapper tests. The fake clock advanced across unchanged successes. Failed lookups kept the original deadline, checkout changes cleared both keys, and pane patches and renderer bytes stayed unchanged.
 - 1.2, 1.3 and 2.3 passed 13 session and display tests. Exact strings cover both budgets, a one-cell overflow, partial spacing, whole counts and restoration. With a fake clock, fresh session activity left the MR deadline unchanged and MR renewals left the agy deadline unchanged.
+- 3.1 and 3.2 passed the 22-test session suite. It covers two socket identities, replacement, a lost stream followed by a new subscription, failed writes, echo suppression, and changes during a write. Three start actions left one subscriber. A second named server ran both startup entries and rendered its own MR. Unlink stopped its subscriber while the first kept running.
+- Herdr emitted no metadata event for an identical token. The subscriber also checks the snapshot every 15 seconds in case the compact source hides a change. The synthetic GitLab log showed one project query per minute. A real pane move and agy clear left the MR in the parent and moved Codex activity to the child without a GitLab call.
