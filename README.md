@@ -145,6 +145,20 @@ Existing custom config stays protected; back up or move first, then rerun.
 Open Kitty after setup. Install JetBrainsMono Nerd Font manually or choose installed font in Kitty settings.
 No fonts or legacy Alacritty config installed automatically.
 
+For color icons, extract `AISymbols-Regular.ttf` from
+[AI Symbols v3.5](https://github.com/hjmeneses/IAPatchedNerdFonts/releases/download/v3.5/AISymbols-v3.5.zip).
+Save Devicon's [GitHub Copilot SVG](https://raw.githubusercontent.com/devicons/devicon/32fe1d3b3f36ad11f90ab94f7db59738139c2bf6/icons/githubcopilot/githubcopilot-original.svg)
+as `githubcopilot-original.svg` next to it. Run this from the checkout with the extracted font's path.
+
+```sh
+uv run --no-project --with fonttools --with skia-pathops python herdr_config/build_icons.py /path/to/AISymbols-Regular.ttf
+```
+
+The script writes `HerdrColorIcons-Regular.ttf` beside the source file. Install it in your
+user fonts directory (`~/Library/Fonts` on macOS), then reload Kitty. The mapping replaces
+Capricorn (U+2651) with GitHub Copilot, Aquarius (U+2652) with Antigravity and Pisces
+(U+2653) with Codex throughout Kitty. Clients without the mapping show zodiac signs.
+
 Setup links `.gitconfig`, `.tigrc`, `.tmux.conf`, Fish config.
 Review first: `.gitconfig` contains personal identity and aliases.
 Custom files/directories block setup. Back up or move first, then rerun. Correct links stay unchanged.
