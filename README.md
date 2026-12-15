@@ -151,10 +151,17 @@ Run the start action again to rebuild it.
 
 The [Kitty font setup](#kitty-and-dotfiles) maps ♓, ♑ and ♒ to Codex, GitHub
 Copilot and agy. Sessions show ✋ blocked, 🌓 working, 🌕 done, ❓ unknown or
-🌑 idle. A number counts sessions in that state. These examples assume
-`sidebar_width = 30`. The row reserves a scrollbar cell even when the scrollbar
-is hidden. Resizing the sidebar does not change the 23-cell primary or
-18-cell linked budget.
+🌑 idle. A number counts sessions in that state.
+
+Drag the sidebar divider and release it to realign the MR. Double-click it
+to reset the width. The subscriber checks the local Herdr client's saved
+preferences every half second. All clients of one server share the same row.
+Python 3.11+ also reads custom sidebar widths and bounds from `config.toml`.
+Python 3.9–3.10 uses the shipped default of 30 and range of 18–36.
+
+These examples assume `sidebar_width = 30`, leaving 23 cells for a primary
+Space and 18 for a linked worktree. Both reserve a scrollbar cell even when
+the scrollbar is hidden.
 
 | Space | Display |
 | --- | --- |
