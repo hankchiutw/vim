@@ -25,8 +25,8 @@
 
 ## 5. Integration verification
 
-- [ ] 5.1 Run `python3 -m unittest discover -s tests` and `openspec validate align-herdr-mr-status --strict`. Record results and any unrelated failures in this change.
-- [ ] 5.2 In isolated Herdr and Kitty at 30 columns, compare primary and linked rows with and without a scrollbar. Exercise mixed, compact, emoji-only, MR-only, activity-only and empty states. Record alignment, colors, expiry and recovery evidence with synthetic workspace data.
+- [x] 5.1 Run `python3 -m unittest discover -s tests` and `openspec validate align-herdr-mr-status --strict`. Record results and any unrelated failures in this change.
+- [x] 5.2 In isolated Herdr and Kitty at 30 columns, compare primary and linked rows with and without a scrollbar. Exercise mixed, compact, emoji-only, MR-only, activity-only and empty states. Record alignment, colors, expiry and recovery evidence with synthetic workspace data.
 
 ## Verification
 
@@ -36,3 +36,6 @@
 - 3.1 and 3.2 passed the 22-test session suite. It covers two socket identities, replacement, a lost stream followed by a new subscription, failed writes, echo suppression, and changes during a write. Three start actions left one subscriber. A second named server ran both startup entries and rendered its own MR. Unlink stopped its subscriber while the first kept running.
 - Herdr emitted no metadata event for an identical token. The subscriber also checks the snapshot every 15 seconds in case the compact source hides a change. The synthetic GitLab log showed one project query per minute. A real pane move and agy clear left the MR in the parent and moved Codex activity to the child without a GitLab call.
 - 3.3, 4.1 and 4.2 passed on the running test server. The README link, refresh and action commands produced `agent_sessions`, `gitlab_mr`, `agy_subagents`, both expiry fields and the shared row. All four examples match tested strings. The rollback snippet restored the original config byte for byte. Reload showed `!421 📝 Draft` above `♓🌓 · +12`. Applying the new config again showed one row. Both reloads returned no diagnostics.
+- 5.1 passed `openspec validate align-herdr-mr-status --strict`. With `TMPDIR="$(cd "$TMPDIR" && pwd -P)"`, `python3 -m unittest discover -s tests` ran 87 tests, 86 passed and the zoxide test skipped because the binary was unavailable. The default macOS /var symlink caused the legacy init.vim migration test to fail on both c12c0b1 and this branch. The physical temporary directory fixed the test setup without installer changes. All 44 Herdr and agy tests passed again after review.
+- 5.2 passed with controlled input in Herdr 0.9.5 and Kitty 0.50.0 at sidebar width 30. With two Spaces and again with 16 extra Spaces forcing a scrollbar, Kitty captured the mixed, compact, icon-only and MR-only rows ending at column 26. ANSI output showed #7f849c for numbered text, #94e2d5 for activity and #fab387 for separate +12. A lone group had no separator and empty rows disappeared. Workspace names, the main branch and linked indentation were unchanged.
+- With short synthetic TTLs, an unchanged MR renewal survived its old deadline. On expiry the row became `♓🌓 · +12`, then `♓🌓` without a pane event. With the subscriber disabled, the mixed token expired at the earlier agy deadline. Restart rebuilt the row with the newer draft MR.
