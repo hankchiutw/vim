@@ -202,11 +202,12 @@ class FakeCLI:
         if args[1:3] == ["api", "snapshot"]:
             return result({"result": {"snapshot": {"workspaces": [self.workspace]}}})
         if args[1:3] == ["workspace", "report-metadata"]:
-            if "--token" in args:
-                key, value = args[args.index("--token") + 1].split("=", 1)
-                self.workspace["tokens"][key] = value
-            else:
-                self.workspace["tokens"].pop(args[args.index("--clear-token") + 1], None)
+            for index, arg in enumerate(args):
+                if arg == "--token":
+                    key, value = args[index + 1].split("=", 1)
+                    self.workspace["tokens"][key] = value
+                elif arg == "--clear-token":
+                    self.workspace["tokens"].pop(args[index + 1], None)
             return result({})
         raise AssertionError(args)
 
@@ -231,25 +232,29 @@ class WorkerTest(unittest.TestCase):
         self.addCleanup(cli.stop)
 
     def test_unchanged_results_renew_lease_and_keep_agent_tokens(self):
-        self.worker.refresh()
-        self.worker.refresh()
+        with patch.object(mr.time, "time_ns", side_effect=[1000000000, 61000000000]):
+            self.worker.refresh()
+            self.worker.refresh()
         self.assertEqual(len(self.cli.reports), 2)
-        for report in self.cli.reports:
+        for report, deadline in zip(self.cli.reports, (181000, 241000)):
             self.assertEqual(report, ["/inherited/herdr", "workspace", "report-metadata", "w1",
                                      "--source", "gitlab-mr-status", "--ttl-ms", "180000",
-                                     "--token", "gitlab_mr=!421 🟢 Ready"])
+                                     "--token", "gitlab_mr=!421 🟢 Ready", "--token",
+                                     f"gitlab_mr_expires_at_ms={deadline}"])
         self.assertEqual(self.cli.workspace["tokens"],
-                         {"agent_sessions": "♓🌓2", "agy_subagents": "+3", "gitlab_mr": "!421 🟢 Ready"})
+                         {"agent_sessions": "♓🌓2", "agy_subagents": "+3", "gitlab_mr": "!421 🟢 Ready",
+                          "gitlab_mr_expires_at_ms": "241000"})
 
     def test_failed_lookup_keeps_lease_but_confirmed_miss_clears(self):
         self.worker.refresh()
+        tokens = self.cli.workspace["tokens"].copy()
         self.cli.response = subprocess.TimeoutExpired("glab", 15)
         self.worker.refresh()
         self.assertEqual(len(self.cli.reports), 1)
-        self.assertEqual(self.cli.workspace["tokens"]["gitlab_mr"], "!421 🟢 Ready")
+        self.assertEqual(self.cli.workspace["tokens"], tokens)
         self.cli.response = page()
         self.worker.refresh()
-        self.assertEqual(self.cli.reports[-1][-2:], ["--clear-token", "gitlab_mr"])
+        self.assertEqual(self.cli.reports[-1][-4:], ["--clear-token", "gitlab_mr", "--clear-token", "gitlab_mr_expires_at_ms"])
         self.assertEqual(self.cli.workspace["tokens"], {"agent_sessions": "♓🌓2", "agy_subagents": "+3"})
 
     def test_branch_or_head_change_during_lookup_discards_old_result(self):
@@ -261,7 +266,8 @@ class WorkerTest(unittest.TestCase):
                 self.cli.in_flight = lambda: setattr(self.cli, attribute, changed)
                 self.worker.refresh()
                 self.assertNotIn("gitlab_mr", self.cli.workspace["tokens"])
-                self.assertEqual(self.cli.reports[-1][-2:], ["--clear-token", "gitlab_mr"])
+                self.assertNotIn("gitlab_mr_expires_at_ms", self.cli.workspace["tokens"])
+                self.assertEqual(self.cli.reports[-1][-4:], ["--clear-token", "gitlab_mr", "--clear-token", "gitlab_mr_expires_at_ms"])
 
     def test_changed_checkout_clears_before_failed_network_request(self):
         self.worker.refresh()
@@ -269,9 +275,17 @@ class WorkerTest(unittest.TestCase):
         self.cli.response = subprocess.TimeoutExpired("glab", 15)
         self.worker.refresh()
         self.assertNotIn("gitlab_mr", self.cli.workspace["tokens"])
+        self.assertNotIn("gitlab_mr_expires_at_ms", self.cli.workspace["tokens"])
         reports = [index for index, (args, _) in enumerate(self.cli.calls) if args[1:3] == ["workspace", "report-metadata"]]
         queries = [index for index, (args, _) in enumerate(self.cli.calls) if args[:2] == ["glab", "api"]]
         self.assertLess(reports[-1], queries[-1])
+
+    def test_orphaned_deadline_clears_on_confirmed_miss(self):
+        self.cli.workspace["tokens"]["gitlab_mr_expires_at_ms"] = "181000"
+        self.cli.response = page()
+        self.worker.refresh()
+        self.assertNotIn("gitlab_mr_expires_at_ms", self.cli.workspace["tokens"])
+        self.assertEqual(self.cli.reports[-1][-4:], ["--clear-token", "gitlab_mr", "--clear-token", "gitlab_mr_expires_at_ms"])
 
     def test_disable_or_unlink_during_request_prevents_publishing(self):
         for attribute in ("enabled", "linked"):

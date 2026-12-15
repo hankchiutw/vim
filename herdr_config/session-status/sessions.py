@@ -18,8 +18,8 @@ STATES = {
 }
 
 
-def activity(counts, nested):
-    groups = {}
+def groups(counts):
+    result = {}
     for tool in TOOLS:
         labels = []
         for state, emoji in STATES.items():
@@ -28,22 +28,26 @@ def activity(counts, nested):
                 suffix = str(count) if count > 1 else ""
                 labels.append(emoji + suffix)
         if labels:
-            groups[tool] = labels
+            result[tool] = labels
+    return result
 
+
+def activity(counts, nested):
+    grouped = groups(counts)
     # shortcut: measured at sidebar_width = 30, revisit if the sidebar is resized.
     budget = 19 if nested else 24
     # Reserve " · +99" because the agy count updates independently.
-    if "agy" in groups:
+    if "agy" in grouped:
         budget -= 6
-    width = 2 * len(groups)
-    width += sum(len(label) + 1 for labels in groups.values() for label in labels)
+    width = 2 * len(grouped)
+    width += sum(len(label) + 1 for labels in grouped.values() for label in labels)
     if width > budget:
-        return "".join(TOOLS[tool] + labels[0] for tool, labels in groups.items())
-    gap = " " if width + len(groups) - 1 <= budget else ""
-    return gap.join(TOOLS[tool] + "".join(labels) for tool, labels in groups.items())
+        return "".join(TOOLS[tool] + labels[0] for tool, labels in grouped.items())
+    gap = " " if width + len(grouped) - 1 <= budget else ""
+    return gap.join(TOOLS[tool] + "".join(labels) for tool, labels in grouped.items())
 
 
-def changes(snapshot):
+def session_counts(snapshot):
     sessions = defaultdict(Counter)
     for agent in snapshot["agents"]:
         tool = agent["agent"]
@@ -51,6 +55,11 @@ def changes(snapshot):
             state = agent["agent_status"]
             sessions[agent["workspace_id"]][tool, state if state in STATES else "unknown"] += 1
 
+    return sessions
+
+
+def changes(snapshot):
+    sessions = session_counts(snapshot)
     for workspace in snapshot["workspaces"]:
         workspace_id = workspace["workspace_id"]
         nested = (workspace.get("worktree") or {}).get("is_linked_worktree", False)

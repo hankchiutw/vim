@@ -39,3 +39,12 @@ command = ["python3", "sessions.py"]
 [[events]]
 on = "tab.moved"
 command = ["python3", "sessions.py"]
+
+[[startup]]
+command = ["python3", "subscriber.py", "start"]
+
+[[actions]]
+id = "start"
+title = "Session Status: start"
+contexts = ["global"]
+command = ["python3", "subscriber.py", "start"]

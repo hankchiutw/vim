@@ -102,27 +102,6 @@ Existing skill files are preserved on reruns.
 Existing custom config blocks setup; back up or move first, then rerun.
 Reload with `herdr server reload-config`. UI edits may change repo-backed config through symlink.
 
-To show running Antigravity CLI subagents in Spaces, prefix the existing renderer
-in agy's `statusLine.command` with `python3 /absolute/path/to/herdr_config/agy_statusline.py`.
-The expanded sidebar appends `+N` for running agy subagents across panes in each workspace.
-The suffix clears when the last finishes or after 15 minutes without a refresh.
-
-For Codex, Copilot and agy session states in Spaces, run these commands from this checkout
-with Herdr 0.9.5 or later on macOS or Linux. The plugin refreshes existing rows at
-server startup and on session events. The last command populates an already running server.
-
-```sh
-herdr plugin link "$PWD/herdr_config/session-status"
-herdr server reload-config
-python3 herdr_config/session-status/sessions.py
-```
-
-One row shows the Codex, GitHub Copilot and Antigravity icons in that order for
-tools with live sessions. The [Kitty font setup](#kitty-and-dotfiles) supplies the icons.
-States use ✋ for blocked, 🌓 for working, 🌕 for done, ❓ for unknown, and 🌑 for idle.
-In `🌓2`, the mint digit counts working sessions. The orange `+N` counts running agy
-subagents. Crowded rows prioritize blocked and working sessions.
-
 Setup installs [Auto Title](https://github.com/kryptamine/herdr-auto-title) for automatic tab/pane names,
 and [Herdr Worktrunk](https://github.com/devashish2203/herdr-worktrunk) for worktree actions.
 Missing Go and jq installed through system package manager; existing binaries preserved.
@@ -137,21 +116,73 @@ herdr plugin action invoke herdr.auto-title.restart
 
 Plugin registration/settings, logs, sockets, session data stay local.
 
+### Shared Space status
+
+Expanded Spaces show activity on the left and a GitLab MR on the right below
+the branch. The row disappears when both are absent. The shipped layout requires
+`session-status` even for MR-only or agy-only Spaces. Use Herdr 0.9.5+ and
+Python 3.9+ on macOS or Linux.
+
+On a running server, run these commands from this checkout. Skip the link if
+the plugin is already linked here. The Python command refreshes the original
+session token. The action starts one subscriber per server. Both run
+automatically on subsequent server starts. The subscriber reads a fresh snapshot
+on metadata changes and at least every 15 seconds, since a compact session
+token can hide a state change.
+
+```sh
+herdr plugin link "$PWD/herdr_config/session-status"
+python3 herdr_config/session-status/sessions.py
+herdr plugin action invoke session-status.start
+```
+
+For running Antigravity CLI subagents, prefix the existing renderer in agy's
+`statusLine.command` with `python3 /absolute/path/to/herdr_config/agy_statusline.py`.
+The workspace total `+N` clears when the last subagent finishes or after 15 minutes
+without a report. For MRs, enable [GitLab MR status](#gitlab-mr-status).
+
+When upgrading, update the agy wrapper and restart the GitLab worker before
+reloading the layout. The subscriber needs fresh reports with
+`agy_subagents_expires_at_ms` or `gitlab_mr_expires_at_ms`. It ignores expired
+values and values without a valid deadline. Check `herdr workspace list` for
+the source and display tokens, then run `herdr server reload-config`.
+If the subscriber stops, a mixed row expires at its earliest deadline.
+Run the start action again to rebuild it.
+
+The [Kitty font setup](#kitty-and-dotfiles) maps ♓, ♑ and ♒ to Codex, GitHub
+Copilot and agy. Sessions show ✋ blocked, 🌓 working, 🌕 done, ❓ unknown or
+🌑 idle. A number counts sessions in that state. These examples assume
+`sidebar_width = 30`. The row reserves a scrollbar cell even when the scrollbar
+is hidden. Resizing the sidebar does not change the 23-cell primary or
+18-cell linked budget.
+
+| Space | Display |
+| --- | --- |
+| Linked | `♓🌓2♒🌑 !1234 ⏳` |
+| Linked, two idle agy sessions | `♓🌓2♒🌑2 !1234⏳` |
+| Primary | `♓🌓2♑🌑♒🌓+12 !421⏳` |
+| Linked, same activity | `♓🌓2♑🌑♒🌓+12⏳` |
+
+Spaces tighten activity gaps first, then close the gap before the emoji
+and finally the gap before the MR number. The whole number disappears
+before session detail. Blocked and working sessions take priority.
+When activity shrinks, the number and spacing return.
+
+Herdr applies one text color per token. The row uses a single token
+when an MR is present to avoid separators. Numbered rows use subdued text.
+Kitty keeps emoji colors.
+Without a number, session digits are mint. Without an MR, `+N` has
+its own orange token.
+
 ### GitLab MR status
 
-This optional plugin adds one row between the branch and agent activity in expanded Spaces.
-Use Herdr 0.9.5+, Python 3.9+, Git, and [glab](https://gitlab.com/gitlab-org/cli) on macOS or Linux.
-Make sure the Herdr server can find these tools on its `PATH`.
-
-Sign in to each GitLab host with `glab auth login --hostname <host>`.
-The shipped config includes the row. For a custom config, insert `["$gitlab_mr"]`
-after `["branch", "git_status"]` in the `rows` array under `[ui.sidebar.spaces]`.
-
-Run these commands from this checkout to enable the plugin on a running server.
+This optional worker supplies the MR for the [shared row](#shared-space-status).
+Make sure the server can find Git and [glab](https://gitlab.com/gitlab-org/cli)
+on its `PATH`. Sign in to each host with `glab auth login --hostname <host>`.
+Run these commands from this checkout on a running server.
 
 ```sh
 herdr plugin link "$PWD/herdr_config/gitlab-mr-status"
-herdr server reload-config
 herdr plugin action invoke gitlab-mr-status.start
 ```
 
@@ -159,28 +190,43 @@ Each server starts one worker automatically on subsequent launches. It checks
 authenticated hosts at startup and queries GitLab every minute, once per project
 per page. The plugin never fetches Git refs or writes to GitLab.
 
-A row such as `!421 📝 Draft` shows the open MR for the same project and branch
-on `origin`. The first applicable state wins in this order.
+An entry such as `!421 📝` shows the open MR for the same project and branch
+on `origin`. The first applicable state wins.
 
-| State | Meaning |
+| Icon | Meaning |
 | --- | --- |
-| 📝 Draft | The author marked the MR as a draft. |
-| ⚠️ Conflict | GitLab reports a merge conflict. |
-| 🔴 CI Failed | The MR head pipeline failed. |
-| 🟡 CI Running | The pipeline is queued or running. |
-| 🟢 Ready | GitLab reports that the MR can merge. |
-| ⚪ Open | Includes passed CI with pending approval. |
+| 📝 | Draft |
+| 💥 | Merge conflict |
+| ❌ | Failed head pipeline |
+| ⏳ | Queued or running pipeline |
+| ✅ | GitLab reports that the MR can merge |
+| 👀 | Other open MR, including passed CI with pending approval |
+| 🔀 | No open MR and the merged MR's source commit matches local HEAD |
 
-Without an open MR, 🟣 Merged requires the MR source commit to match local HEAD.
 Ties favor the most recently updated MR, then the highest MR number.
-Detached checkouts and branches without a matching `origin` tracking ref have no row.
+Detached checkouts and branches without a matching `origin` tracking ref have no MR.
 Pruning that ref hides even a merged MR.
 
 To stop polling, run `herdr plugin disable gitlab-mr-status` or
 `herdr plugin unlink gitlab-mr-status`. The worker exits at its next check.
-Rows expire three minutes after the last successful report, including during outages.
-To pick up a new host, disable the plugin, wait for the worker to exit, then run
-`herdr plugin enable gitlab-mr-status` and repeat the start action.
+MRs expire three minutes after the last successful report, including during outages.
+To restart after an upgrade or host change, disable the plugin, wait for the worker
+to exit, run `herdr plugin enable gitlab-mr-status` and repeat the start action.
+
+### Restore separate status rows
+
+Custom layouts can still use all three original tokens. To roll back, replace
+the `$space_status` and `$space_subagents` row under `[ui.sidebar.spaces]`
+with the following two entries after the Git row.
+
+```toml
+  ["$gitlab_mr"],
+  [{ token = "$agent_sessions", fg = "#94e2d5", dim = false }, { token = "$agy_subagents", fg = "#fab387", dim = false }],
+```
+
+Run `herdr server reload-config`. If reverting the plugins too, disable them,
+wait for their workers to exit and restore the scripts and manifests together.
+Re-enable the plugins you use and refresh the session token.
 
 ### Worktrunk
 
