@@ -2,8 +2,8 @@
 
 ## 1. Publish tool icons
 
-- [ ] 1.1 Extend `herdr_config/session-status/sessions.py` to report the corresponding `TOOLS` glyph per pane on the existing refresh path. In `tests/test_herdr_sessions.py`, verify missing and incorrect icons, unchanged values, unknown tools, and two agents in the same workspace.
-- [ ] 1.2 Test a tool switch and a pane closing during updates. Verify remaining reports still run, failures are visible, and unrelated metadata stays intact. Run `python3 -m unittest discover -s tests -p 'test_herdr_sessions.py'`.
+- [x] 1.1 Extend `herdr_config/session-status/sessions.py` to report the corresponding `TOOLS` glyph per pane on the existing refresh path. In `tests/test_herdr_sessions.py`, verify missing and incorrect icons, unchanged values, unknown tools, and two agents in the same workspace.
+- [x] 1.2 Test a tool switch and a pane closing during updates. Verify remaining reports still run, failures are visible, and unrelated metadata stays intact. Run `python3 -m unittest discover -s tests -p 'test_herdr_sessions.py'`.
 
 ## 2. Configure the expanded Agents panel
 
@@ -14,3 +14,7 @@
 
 - [ ] 3.1 Capture an isolated Herdr session at the shipped sidebar width. Check all three icons, state symbols, single-line default entries, custom names, unsupported tools, and unchanged pane borders and Spaces. Record the results here.
 - [ ] 3.2 Switch tools in the same pane before refreshing metadata. Verify the previous icon disappears immediately and the correct icon appears after refresh. Record the result and run `openspec validate show-herdr-agent-icons --strict`.
+
+## Verification
+
+- 1.1 and 1.2 passed the 27 session tests on Python 3.9.6 and 3.15.2. The new cases check missing, incorrect, matching, and unsupported icons in one workspace. A failed pane report still permits the next tool switch and raises the error afterward.
