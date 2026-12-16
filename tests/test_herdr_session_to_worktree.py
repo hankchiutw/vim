@@ -11,6 +11,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+try:
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "herdr_config/session-to-worktree/migrate.py"
@@ -1611,6 +1616,70 @@ class AgentHandoffAndCloseTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "confirmation_required")
         self.assertEqual(unrelated_calls, [["pane", "close", source.pane_id]])
 
+    def test_run_action_captures_focused_pane_from_context_and_snapshot_fallback(self):
+        ctx_calls = []
+
+        def fake_herdr_ctx(args):
+            ctx_calls.append(list(args))
+            return {"result": {"ok": True}}
+
+        rc = migrate.run_action(
+            env={"HERDR_PLUGIN_CONTEXT_JSON": json.dumps({"focused_pane_id": "pane-42"})},
+            run_herdr=fake_herdr_ctx,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            ctx_calls,
+            [
+                [
+                    "plugin",
+                    "pane",
+                    "open",
+                    "--plugin",
+                    "session-to-worktree",
+                    "--entrypoint",
+                    "migrate",
+                    "--placement",
+                    "overlay",
+                    "--focus",
+                    "--env",
+                    "SOURCE_PANE_ID=pane-42",
+                ]
+            ],
+        )
+
+        snap_calls = []
+
+        def fake_herdr_snap(args):
+            cmd = list(args)
+            snap_calls.append(cmd)
+            if cmd == ["api", "snapshot"]:
+                return {"result": {"snapshot": {"focused_pane_id": "pane-99"}}}
+            return {"result": {"ok": True}}
+
+        rc_snap = migrate.run_action(env={}, run_herdr=fake_herdr_snap)
+        self.assertEqual(rc_snap, 0)
+        self.assertEqual(
+            snap_calls,
+            [
+                ["api", "snapshot"],
+                [
+                    "plugin",
+                    "pane",
+                    "open",
+                    "--plugin",
+                    "session-to-worktree",
+                    "--entrypoint",
+                    "migrate",
+                    "--placement",
+                    "overlay",
+                    "--focus",
+                    "--env",
+                    "SOURCE_PANE_ID=pane-99",
+                ],
+            ],
+        )
+
     def test_migrate_accepts_suggested_branch_on_enter_and_preserves_explicit_existing_branch(self):
         snapshot = make_snapshot(
             pane_id="pane-src",
@@ -1739,6 +1808,58 @@ class AgentHandoffAndCloseTest(unittest.TestCase):
                     ["Branch name [fix/crash] (Enter to accept, Ctrl+C to cancel): "],
                 )
                 self.assertEqual(calls, [["api", "snapshot"]])
+
+    def test_main_dispatches_action_and_run_commands(self):
+        with patch.object(migrate, "run_action", return_value=0) as action_mock:
+            self.assertEqual(migrate.main(["action"]), 0)
+            action_mock.assert_called_once_with()
+
+        with patch.object(migrate, "run_overlay", return_value=0) as run_mock:
+            self.assertEqual(migrate.main(["run"]), 0)
+            self.assertEqual(migrate.main([]), 0)
+            self.assertEqual(run_mock.call_count, 2)
+
+
+class PluginManifestAndConfigWiringTest(unittest.TestCase):
+    def setUp(self):
+        if tomllib is None:
+            self.skipTest("tomllib requires Python 3.11+")
+
+    def test_plugin_manifest_declares_action_and_overlay_pane(self):
+        manifest_path = ROOT / "herdr_config/session-to-worktree/herdr-plugin.toml"
+        with manifest_path.open("rb") as fh:
+            manifest = tomllib.load(fh)
+
+        self.assertEqual(manifest["id"], "session-to-worktree")
+        self.assertEqual(manifest["name"], "Session to Worktree")
+        self.assertEqual(manifest["min_herdr_version"], "0.9.5")
+        self.assertEqual(manifest["platforms"], ["macos", "linux"])
+
+        actions = {action["id"]: action for action in manifest.get("actions", [])}
+        self.assertIn("move", actions)
+        self.assertEqual(actions["move"]["contexts"], ["global", "pane"])
+        self.assertEqual(actions["move"]["command"], ["python3", "migrate.py", "action"])
+
+        panes = {pane["id"]: pane for pane in manifest.get("panes", [])}
+        self.assertIn("migrate", panes)
+        self.assertEqual(panes["migrate"]["placement"], "overlay")
+        self.assertEqual(panes["migrate"]["command"], ["python3", "migrate.py", "run"])
+
+    def test_herdr_config_binds_prefix_shift_s_to_plugin_action(self):
+        config_path = ROOT / "herdr_config/config.toml"
+        with config_path.open("rb") as fh:
+            config = tomllib.load(fh)
+
+        commands = config.get("keys", {}).get("command", [])
+        matching = [
+            entry
+            for entry in commands
+            if entry.get("key") == "prefix+shift+s"
+            and entry.get("type") == "plugin_action"
+            and entry.get("command") == "session-to-worktree.move"
+        ]
+        self.assertEqual(len(matching), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

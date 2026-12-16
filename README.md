@@ -263,6 +263,36 @@ Existing custom config blocks setup; back up or move first, then rerun.
 Plugin actions appear in Herdr's command palette. Default workspace mode needs no shell integration.
 For directory switching from your interactive shell, run `wt config shell install` and restart the shell.
 
+### Session to worktree
+
+This plugin moves an active `codex`, `copilot`, or `agy` session into a new clean Worktrunk worktree Space.
+It requires Herdr 0.9.5+, the Worktrunk CLI `wt`, Python 3.9+, and the built-in Herdr integrations for `codex`, `copilot`, and `antigravity-cli`.
+
+Run these commands from this checkout to link the plugin, enable `agy` session tracking, and reload Herdr.
+
+```sh
+herdr plugin link "$PWD/herdr_config/session-to-worktree"
+herdr integration install antigravity-cli
+herdr server reload-config
+```
+
+After you install `antigravity-cli`, restart existing `agy` sessions so Herdr receives `agent_session` IDs.
+
+To move a session, focus an `idle` or `done` `codex`, `copilot`, or `agy` pane in a Git repository.
+Press `prefix+shift+s`, or invoke `session-to-worktree.move` from the Herdr command palette.
+The prompt suggests a branch name with a `feat/`, `fix/`, or `chore/` prefix derived from the Herdr pane or tab title.
+Press Enter to accept the suggested name, type a custom branch name to override it, or press Ctrl+C to cancel.
+Worktrunk creates a clean worktree from its default base branch and leaves uncommitted changes in the source checkout.
+Herdr opens the new Space, or creates a new tab if that Space is already open.
+The plugin stops the source agent and resumes the session in the new worktree.
+Once the resumed agent is ready, the plugin closes the source pane.
+If the source pane is the last pane in a primary workspace with linked worktrees, the empty parent shell stays open.
+The plugin does not close the workspace group.
+
+For `agy`, `agy --conversation <id>` adds the new worktree to `Active Workspaces` but keeps the original conversation's `Command Working Directory`.
+
+To roll back, run `herdr plugin unlink session-to-worktree`, remove the `prefix+shift+s` entry from `herdr_config/config.toml`, and run `herdr server reload-config`.
+
 ## Kitty and dotfiles
 
 Setup installs Fish, fzf, eza, gawk, Tig, Delta, zoxide; Linux also gets xclip.

@@ -1038,6 +1038,41 @@ def migrate_session(
     return close_source_pane(source, target, run_herdr=run_herdr)
 
 
+def run_action(
+    env: Mapping[str, str] | None = None,
+    run_herdr: Callable[[Sequence[str]], Mapping[str, Any]] | None = None,
+) -> int:
+    effective_env = os.environ if env is None else env
+    pane_id: str | None = None
+    try:
+        pane_id = extract_focused_pane_id(effective_env)
+    except MigrationError:
+        try:
+            snapshot_resp = _invoke_herdr(["api", "snapshot"], run_herdr)
+            snapshot = _extract_snapshot(snapshot_resp)
+            pane_id = extract_focused_pane_id(effective_env, snapshot)
+        except MigrationError:
+            pane_id = None
+
+    cmd = [
+        "plugin",
+        "pane",
+        "open",
+        "--plugin",
+        "session-to-worktree",
+        "--entrypoint",
+        "migrate",
+        "--placement",
+        "overlay",
+        "--focus",
+    ]
+    if pane_id:
+        cmd.extend(["--env", f"SOURCE_PANE_ID={pane_id}"])
+
+    _invoke_herdr(cmd, run_herdr)
+    return 0
+
+
 def _wait_for_enter(input_fn: Callable[[str], str], output_stream: TextIO) -> None:
     try:
         input_fn("Press Enter to close...")
@@ -1096,3 +1131,22 @@ def run_overlay(
     stream.write(f"Migrated session to '{outcome.target.branch}' ({outcome.target.path}).\n")
     stream.flush()
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    command = args[0] if args else "run"
+    if command == "action":
+        try:
+            return run_action()
+        except MigrationError as exc:
+            sys.stderr.write(f"Error: {exc.message}\n")
+            return 1
+    if command == "run":
+        return run_overlay()
+    sys.stderr.write(f"Unknown command '{command}'. Expected 'action' or 'run'.\n")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

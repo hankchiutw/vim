@@ -142,6 +142,12 @@ command = "worktrunk.merge"
 description = "Worktree: merge into the target branch"
 
 [[keys.command]]
+key = "prefix+shift+s"
+type = "plugin_action"
+command = "session-to-worktree.move"
+description = "Session: move active AI session to a new worktree"
+
+[[keys.command]]
 key = "prefix+o"
 type = "shell"
 command = "herdr plugin pane open --plugin herdr-workspace-organizer --entrypoint organizer --focus"

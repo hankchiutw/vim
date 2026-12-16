@@ -1,0 +1,18 @@
+id = "session-to-worktree"
+name = "Session to Worktree"
+description = "Move an active Codex, Copilot, or agy session into a new Worktrunk worktree Space"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+platforms = ["macos", "linux"]
+
+[[actions]]
+id = "move"
+title = "Session: move to new worktree"
+contexts = ["global", "pane"]
+command = ["python3", "migrate.py", "action"]
+
+[[panes]]
+id = "migrate"
+title = "Move Session to Worktree"
+placement = "overlay"
+command = ["python3", "migrate.py", "run"]
