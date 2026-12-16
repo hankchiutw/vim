@@ -116,6 +116,23 @@ herdr plugin action invoke herdr.auto-title.restart
 
 Plugin registration/settings, logs, sockets, session data stay local.
 
+### Agent icons
+
+The expanded Agents sidebar uses the same [Kitty icons](#kitty-and-dotfiles)
+as Spaces for Codex (♓), GitHub Copilot (♑), and Antigravity (♒).
+Each icon sits beside the state symbol. A custom name appears on the next
+line unless it exactly matches the tool ID. Other tools keep their text labels.
+
+Follow the [session-status setup](#shared-space-status) below. On upgrade,
+run `python3 herdr_config/session-status/sessions.py` from this checkout
+before `herdr server reload-config`. Until the plugin reports an icon,
+the row still shows the state and location. If the icon stays blank, check
+the plugin link and rerun the Python command. Zodiac symbols mean the Kitty
+font mapping is missing.
+
+To roll back, restore the previous config and plugin, then run
+`herdr server reload-config`. The default layout ignores leftover icon tokens.
+
 ### Shared Space status
 
 Expanded Spaces show activity on the left and a GitLab MR on the right below
@@ -124,8 +141,8 @@ the branch. The row disappears when both are absent. The shipped layout requires
 Python 3.9+ on macOS or Linux.
 
 On a running server, run these commands from this checkout. Skip the link if
-the plugin is already linked here. The Python command refreshes the original
-session token. The action starts one subscriber per server. Both run
+the plugin is already linked here. The Python command refreshes the session
+and pane icon tokens. The action starts one subscriber per server. Both run
 automatically on subsequent server starts. The subscriber reads a fresh snapshot
 on metadata changes and at least every 15 seconds, since a compact session
 token can hide a state change.

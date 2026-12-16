@@ -1,5 +1,3 @@
-"""Refresh the shared activity row in Herdr Spaces on session events."""
-
 import fcntl
 import json
 import os
@@ -72,12 +70,34 @@ def changes(snapshot):
             yield workspace_id, ["--clear-token", "agent_sessions"]
 
 
+def report_icons(herdr, agents):
+    failure = None
+    for agent in agents:
+        tool = agent["agent"]
+        icon = TOOLS.get(tool)
+        if not icon:
+            continue
+        key = f"tool_icon_{tool}"
+        if agent.get("tokens", {}).get(key) == icon:
+            continue
+        try:
+            subprocess.run([herdr, "pane", "report-metadata", agent["pane_id"],
+                            "--source", "session-status", "--token", f"{key}={icon}"],
+                           timeout=2, check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            failure = error
+    if failure:
+        raise failure
+
+
 if __name__ == "__main__":
     herdr = os.environ.get("HERDR_BIN_PATH") or "herdr"
     # A later event must read the snapshot after earlier writes have finished.
     with open(__file__, "rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         raw = subprocess.check_output([herdr, "api", "snapshot"], timeout=4)
-        for workspace_id, patch in changes(json.loads(raw)["result"]["snapshot"]):
+        snapshot = json.loads(raw)["result"]["snapshot"]
+        for workspace_id, patch in changes(snapshot):
             subprocess.run([herdr, "workspace", "report-metadata", workspace_id,
                             "--source", "session-status", *patch], timeout=2, check=True)
+        report_icons(herdr, snapshot["agents"])
