@@ -97,7 +97,7 @@ next_tab = ["prefix+n", "alt+l"]
 cycle_pane_next = ["prefix+tab", "alt+i"]
 cycle_pane_previous = ["prefix+shift+tab", "alt+I"]
 # last_pane = ""          # optional, unset by default; bind e.g. "prefix+tab" for global back-and-forth
-split_vertical = ["prefix+v","alt+\\"]
+split_vertical = "prefix+v"
 split_horizontal = ["prefix+minus", "alt+minus"]
 close_pane = ["prefix+x","alt+e"]
 # zoom = "prefix+z"       # legacy alias: fullscreen
@@ -116,6 +116,16 @@ close_pane = ["prefix+x","alt+e"]
 # Custom commands use the same binding syntax.
 # type = "shell" runs detached in the background.
 # type = "pane" opens a temporary pane and closes it when the command exits.
+[[keys.command]]
+key = "alt+\\"
+type = "shell"
+command = '''
+result=$(herdr pane split "${HERDR_ACTIVE_PANE_ID:?}" --direction right --focus) &&
+pane_id=$(printf '%s\n' "$result" | jq -er '.result.pane.pane_id | strings | select(length > 0)') &&
+herdr pane zoom "$pane_id" --on
+'''
+description = "Open a zoomed right pane"
+
 [[keys.command]]
 key = "prefix+l"
 type = "pane"
