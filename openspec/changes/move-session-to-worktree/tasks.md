@@ -12,4 +12,14 @@
 
 ## 3. End-to-end verification
 
-- [ ] 3.1 Verify the full flow in an isolated named Herdr session against a real temporary Git repository using `wt` and each available agent (`codex`, `copilot`, and `agy` after `herdr integration install antigravity-cli`): confirm clean worktree creation (ignoring dirty source files), session resume in the new Space, automatic source pane close on success, preservation on failure, and `workspace_group_close_required` behavior when migrating from a primary workspace's sole pane. Record observations in this change and run `openspec validate move-session-to-worktree --strict`.
+- [x] 3.1 Verify the full flow in an isolated named Herdr session against a real temporary Git repository using `wt` and each available agent (`codex`, `copilot`, and `agy` after `herdr integration install antigravity-cli`): confirm clean worktree creation (ignoring dirty source files), session resume in the new Space, automatic source pane close on success, preservation on failure, and `workspace_group_close_required` behavior when migrating from a primary workspace's sole pane. Record observations in this change and run `openspec validate move-session-to-worktree --strict`.
+
+### Verification notes
+
+- Isolated named Herdr 0.9.5 session (`stw-e2e`) linked `herdr_config/session-to-worktree` with zero warnings and invoked `session-to-worktree.move`.
+- Preflight rejected a plain shell pane (`exit 1`) and `wt` failure on existing branch `main` (`exit 1`) preserved the running `codex` source pane untouched.
+- Clean worktree creation (`wt switch --create ... --no-cd --format json`) ignored both modified tracked `README.md` and `untracked.txt` across all three migrations (`feat/e2e-codex`, `feat/e2e-copilot`, `feat/e2e-agy`).
+- Live checks surfaced and resolved three Herdr 0.9.5 runtime constraints: `pane send-text`/`send-keys`/`run` exit 0 with empty stdout; `worktree open` needs `--cwd <repo_root>` when a linked worktree is focused; and closing a primary workspace's sole pane with linked worktrees returns `code="confirmation_required"` (`"closing this pane would close a worktree group"`).
+- `copilot` and `agy` (after `herdr integration install antigravity-cli`) auto-reported `agent_session` via hooks, exited on `/exit`, resumed in the new Space (`copilot` paused at new-folder trust `blocked`; `agy` reached `idle`), and automatically closed their source panes.
+- `codex 0.177.4` did not auto-report `agent_session` from its `SessionStart` hook inside the isolated temp repo, so the test captured its real persisted UUID on exit and supplied it via `herdr pane report-agent-session`; `codex` then exited cleanly, resumed in the new worktree (`idle`), and triggered the non-fatal worktree-group close protection (`source_closed=False`, parent shell and new Space preserved).
+- Plan A live smoke check in isolated Herdr session (`stw-plan-a`): single prompt suggested `feat/reply-ok` from the live `agy` conversation title, pressing Enter accepted it without a base-ref prompt, `wt` created `feat/reply-ok` from default `main`, `agy` resumed, and the source pane closed cleanly.
