@@ -102,6 +102,10 @@ Existing skill files are preserved on reruns.
 Existing custom config blocks setup; back up or move first, then rerun.
 Reload with `herdr server reload-config`. UI edits may change repo-backed config through symlink.
 
+Press `Alt+\` to open a zoomed shell in the current tab.
+Press `Alt+m`, then `z`, to see the new pane to the right of the original.
+For a right split without zoom, press `Alt+m`, then `v`.
+
 Setup installs [Auto Title](https://github.com/kryptamine/herdr-auto-title) for automatic tab/pane names,
 and [Herdr Worktrunk](https://github.com/devashish2203/herdr-worktrunk) for worktree actions.
 Missing Go and jq installed through system package manager; existing binaries preserved.
