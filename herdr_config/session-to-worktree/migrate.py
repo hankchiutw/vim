@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TextIO
 
 
 @dataclass(frozen=True)
@@ -20,6 +22,16 @@ class SourceSession:
 
 
 @dataclass(frozen=True)
+class WorktreeTarget:
+    branch: str
+    path: str
+    workspace_id: str
+    tab_id: str
+    pane_id: str
+    opened_new_tab: bool
+
+
+@dataclass(frozen=True)
 class AgentSpec:
     kind: str
     missing_session_hint: str
@@ -30,6 +42,18 @@ class MigrationError(Exception):
         super().__init__(message)
         self.message = message
         self.recovery_command = recovery_command
+
+
+class HerdrCommandError(MigrationError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        recovery_command: str | None = None,
+    ) -> None:
+        super().__init__(message, recovery_command=recovery_command)
+        self.code = code
 
 
 AGENTS: dict[str, AgentSpec] = {
@@ -59,12 +83,66 @@ AGENTS: dict[str, AgentSpec] = {
 READY_STATUSES = frozenset({"idle", "done"})
 BUSY_STATUSES = frozenset({"working", "blocked"})
 
+MAX_BRANCH_SLUG_LENGTH = 40
+BRANCH_PREFIX_RULES: tuple[tuple[str, frozenset[str]], ...] = (
+    (
+        "fix",
+        frozenset({"fix", "bug", "hotfix", "patch", "crash", "error", "debug", "repair", "resolve"}),
+    ),
+    (
+        "chore",
+        frozenset(
+            {
+                "chore",
+                "refactor",
+                "clean",
+                "cleanup",
+                "docs",
+                "doc",
+                "test",
+                "tests",
+                "ci",
+                "deps",
+                "bump",
+                "upgrade",
+                "lint",
+                "format",
+                "config",
+                "setup",
+                "migrate",
+            }
+        ),
+    ),
+)
+LEADING_PREFIX_TOKENS = frozenset({"feat", "feature", "fix", "chore"})
+GENERIC_TITLE_VALUES = frozenset(
+    {"codex", "copilot", "agy", "github copilot", "antigravity", "antigravity cli"}
+)
+
+
 def _non_empty_str(value: Any) -> str | None:
     if isinstance(value, str):
         stripped = value.strip()
         if stripped:
             return stripped
     return None
+
+
+def _extract_herdr_error(payload: Any, fallback_text: str) -> tuple[str | None, str]:
+    if isinstance(payload, Mapping):
+        err = payload.get("error")
+        if isinstance(err, Mapping):
+            code = _non_empty_str(err.get("code"))
+            msg = _non_empty_str(err.get("message")) or fallback_text or "Herdr command failed."
+            return code, msg
+        if isinstance(err, str) and err.strip():
+            code = _non_empty_str(payload.get("code"))
+            return code, err.strip()
+        if payload.get("code") is not None or payload.get("message") is not None:
+            code = _non_empty_str(payload.get("code"))
+            msg = _non_empty_str(payload.get("message")) or fallback_text or "Herdr command failed."
+            return code, msg
+    return None, fallback_text or "Herdr command failed."
 
 
 def _try_parse_json(raw: str) -> Any:
@@ -75,6 +153,51 @@ def _try_parse_json(raw: str) -> Any:
         return json.loads(text)
     except json.JSONDecodeError:
         return None
+
+
+def run_herdr_json(
+    args: Sequence[str],
+    herdr_bin: str | None = None,
+    *,
+    timeout: float | None = 15.0,
+) -> dict[str, Any]:
+    binary = herdr_bin or os.environ.get("HERDR_BIN_PATH") or "herdr"
+    cmd = [binary, *args]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise HerdrCommandError(f"Herdr binary '{binary}' was not found in PATH.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HerdrCommandError(f"Herdr command timed out: {' '.join(args)}") from exc
+
+    stdout = proc.stdout or ""
+    stderr = proc.stderr or ""
+    payload = _try_parse_json(stdout)
+
+    if proc.returncode != 0:
+        if not isinstance(payload, Mapping):
+            payload = _try_parse_json(stderr)
+        fallback = stderr.strip() or stdout.strip() or f"Herdr exited with status {proc.returncode}."
+        code, message = _extract_herdr_error(payload, fallback)
+        raise HerdrCommandError(message, code=code)
+
+    if not stdout.strip():
+        return {}
+
+    if not isinstance(payload, dict):
+        raise HerdrCommandError(f"Herdr returned invalid JSON for `{' '.join(args)}`.")
+
+    if payload.get("error") or payload.get("ok") is False:
+        code, message = _extract_herdr_error(payload, stderr.strip() or stdout.strip())
+        raise HerdrCommandError(message, code=code)
+
+    return payload
 
 
 def extract_focused_pane_id(
@@ -232,4 +355,286 @@ def resolve_source_session(
         status=status,
         checkout_path=checkout_path,
         repo_root=repo_root,
+    )
+
+
+def git_branch_exists(checkout_path: str, branch: str) -> bool:
+    if not checkout_path or not os.path.isdir(checkout_path):
+        return False
+    proc = subprocess.run(
+        ["git", "-C", checkout_path, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def _short_session_id(session_id: str) -> str:
+    alnum = re.sub(r"[^a-z0-9]+", "", session_id.lower())
+    return alnum[:6] or "session"
+
+
+def _repo_basenames(source: SourceSession) -> set[str]:
+    names: set[str] = set()
+    for path in (source.checkout_path, source.repo_root):
+        if path:
+            base = os.path.basename(path.rstrip("/\\"))
+            if base:
+                names.add(base.lower())
+    return names
+
+
+def _extract_title_candidates(snapshot: Mapping[str, Any], pane_id: str) -> list[str]:
+    panes = snapshot.get("panes")
+    pane = next(
+        (
+            item
+            for item in (panes if isinstance(panes, Sequence) else ())
+            if isinstance(item, Mapping) and item.get("pane_id") == pane_id
+        ),
+        None,
+    )
+    if pane is None:
+        return []
+
+    candidates: list[str] = []
+    for key in ("label", "title", "terminal_title_stripped"):
+        value = _non_empty_str(pane.get(key))
+        if value:
+            candidates.append(value)
+
+    tab_id = _non_empty_str(pane.get("tab_id"))
+    if tab_id:
+        tabs = snapshot.get("tabs")
+        tab = next(
+            (
+                item
+                for item in (tabs if isinstance(tabs, Sequence) else ())
+                if isinstance(item, Mapping) and item.get("tab_id") == tab_id
+            ),
+            None,
+        )
+        if tab is not None:
+            tab_label = _non_empty_str(tab.get("label"))
+            if tab_label:
+                candidates.append(tab_label)
+
+    return candidates
+
+
+def _clean_title_candidate(candidate: str, repo_names: set[str]) -> str | None:
+    cleaned = candidate.strip()
+    match = re.match(r"^(.*?)\s+\|\s+([^|]+)$", cleaned)
+    if match and match.group(2).strip().lower() in repo_names:
+        cleaned = match.group(1).strip()
+
+    if not cleaned or cleaned.isdigit():
+        return None
+    lowered = cleaned.lower()
+    if lowered in GENERIC_TITLE_VALUES or lowered in repo_names:
+        return None
+    return cleaned
+
+
+def _classify_prefix(tokens: Sequence[str]) -> str:
+    first = tokens[0]
+    if first in {"feat", "feature"}:
+        return "feat"
+    for prefix, keywords in BRANCH_PREFIX_RULES:
+        if first in keywords:
+            return prefix
+    token_set = set(tokens)
+    for prefix, keywords in BRANCH_PREFIX_RULES:
+        if token_set & keywords:
+            return prefix
+    return "feat"
+
+
+def _build_branch_slug(tokens: Sequence[str], max_length: int = MAX_BRANCH_SLUG_LENGTH) -> str:
+    if len(tokens[0]) > max_length:
+        return tokens[0][:max_length]
+    parts: list[str] = []
+    length = 0
+    for token in tokens:
+        next_length = len(token) if not parts else length + 1 + len(token)
+        if next_length > max_length:
+            break
+        parts.append(token)
+        length = next_length
+    return "-".join(parts)
+
+
+def suggest_branch_name(
+    snapshot: Mapping[str, Any],
+    source: SourceSession,
+    *,
+    branch_exists_fn: Callable[[str, str], bool] | None = None,
+) -> str:
+    short_sid = _short_session_id(source.session_id)
+    repo_names = _repo_basenames(source)
+
+    base_candidate: str | None = None
+    for raw_candidate in _extract_title_candidates(snapshot, source.pane_id):
+        cleaned = _clean_title_candidate(raw_candidate, repo_names)
+        if not cleaned:
+            continue
+        tokens = re.findall(r"[a-z0-9]+", cleaned.lower())
+        if not tokens:
+            continue
+        prefix = _classify_prefix(tokens)
+        if tokens[0] in LEADING_PREFIX_TOKENS:
+            tokens = tokens[1:]
+        if not tokens:
+            continue
+        slug = _build_branch_slug(tokens)
+        if slug:
+            base_candidate = f"{prefix}/{slug}"
+            break
+
+    candidate = base_candidate or f"chore/{source.agent}-{short_sid}"
+    exists = branch_exists_fn or git_branch_exists
+    if not exists(source.checkout_path, candidate):
+        return candidate
+
+    if not candidate.endswith(f"-{short_sid}"):
+        with_sid = f"{candidate}-{short_sid}"
+        if not exists(source.checkout_path, with_sid):
+            return with_sid
+
+    suffix = 2
+    while True:
+        numbered = f"{candidate}-{suffix}"
+        if not exists(source.checkout_path, numbered):
+            return numbered
+        suffix += 1
+
+
+def prompt_branch_name(
+    default_branch: str,
+    *,
+    input_fn: Callable[[str], str] = input,
+    output_stream: TextIO | None = None,
+) -> str | None:
+    stream = output_stream if output_stream is not None else sys.stdout
+    try:
+        raw_branch = input_fn(
+            f"Branch name [{default_branch}] (Enter to accept, Ctrl+C to cancel): "
+        )
+    except (EOFError, KeyboardInterrupt):
+        stream.write("\n")
+        return None
+
+    return raw_branch.strip() or default_branch
+
+
+def parse_worktree_json(raw_stdout: str) -> tuple[str, str]:
+    text = raw_stdout.strip()
+    if not text:
+        raise MigrationError("Worktrunk returned empty output; expected JSON with branch and path.")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise MigrationError(f"Failed to parse Worktrunk JSON output: {exc}") from exc
+
+    if not isinstance(data, Mapping):
+        raise MigrationError("Worktrunk JSON output must be a JSON object.")
+
+    branch = _non_empty_str(data.get("branch"))
+    path = _non_empty_str(data.get("path"))
+    if not branch or not path:
+        raise MigrationError("Worktrunk JSON output is missing required 'branch' or 'path' fields.")
+    return branch, path
+
+
+def _default_run_wt(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=None,
+            stdin=None,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise MigrationError("Worktrunk (`wt`) was not found in PATH.") from exc
+
+
+def create_clean_worktree(
+    checkout_path: str,
+    branch: str,
+    *,
+    run_wt: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+) -> tuple[str, str]:
+    cmd = ["wt", "-C", checkout_path, "switch", "--create", branch, "--no-cd", "--format", "json"]
+
+    runner = run_wt or _default_run_wt
+    proc = runner(cmd)
+    if proc.returncode != 0:
+        detail = (proc.stderr or "").strip()
+        if detail:
+            raise MigrationError(f"Worktrunk failed (exit {proc.returncode}): {detail}")
+        raise MigrationError(
+            f"Worktrunk failed (exit {proc.returncode}). See output above for details."
+        )
+
+    return parse_worktree_json(proc.stdout or "")
+
+
+def _require_nested_id(container: Mapping[str, Any], section: str, field: str, context: str) -> str:
+    nested = container.get(section)
+    value = _non_empty_str(nested.get(field)) if isinstance(nested, Mapping) else None
+    if not value:
+        raise HerdrCommandError(f"Unexpected response from `{context}`: missing `{section}.{field}`.")
+    return value
+
+
+def open_worktree_target(
+    wt_path: str,
+    branch: str,
+    *,
+    repo_root: str | None = None,
+    run_herdr: Callable[[Sequence[str]], Mapping[str, Any]] | None = None,
+) -> WorktreeTarget:
+    herdr = run_herdr or run_herdr_json
+    open_cmd = ["worktree", "open"]
+    if repo_root:
+        open_cmd.extend(["--cwd", repo_root])
+    open_cmd.extend(["--path", wt_path, "--focus"])
+    open_resp = herdr(open_cmd)
+    result = open_resp.get("result")
+    if not isinstance(result, Mapping):
+        raise HerdrCommandError("Unexpected response from `herdr worktree open`: missing `result`.")
+
+    workspace_id = _require_nested_id(result, "workspace", "workspace_id", "herdr worktree open")
+    already_open = bool(result.get("already_open", False))
+
+    if already_open:
+        tab_resp = herdr(["tab", "create", "--workspace", workspace_id, "--cwd", wt_path, "--focus"])
+        tab_result = tab_resp.get("result")
+        if not isinstance(tab_result, Mapping):
+            raise HerdrCommandError(
+                "Unexpected response from `herdr tab create`: missing `result`."
+            )
+        tab_id = _require_nested_id(tab_result, "tab", "tab_id", "herdr tab create")
+        pane_id = _require_nested_id(tab_result, "root_pane", "pane_id", "herdr tab create")
+        return WorktreeTarget(
+            branch=branch,
+            path=wt_path,
+            workspace_id=workspace_id,
+            tab_id=tab_id,
+            pane_id=pane_id,
+            opened_new_tab=True,
+        )
+
+    tab_id = _require_nested_id(result, "tab", "tab_id", "herdr worktree open")
+    pane_id = _require_nested_id(result, "root_pane", "pane_id", "herdr worktree open")
+    return WorktreeTarget(
+        branch=branch,
+        path=wt_path,
+        workspace_id=workspace_id,
+        tab_id=tab_id,
+        pane_id=pane_id,
+        opened_new_tab=False,
     )

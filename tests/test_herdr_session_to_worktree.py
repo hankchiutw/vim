@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -277,6 +279,542 @@ class SourceSessionResolutionTest(unittest.TestCase):
         stale_session = migrate.resolve_source_session(stale_snapshot, "pane-1")
         self.assertEqual(stale_session.checkout_path, self.linked_wt_real)
         self.assertEqual(stale_session.repo_root, self.linked_wt_real)
+
+
+class BranchSuggestionTest(unittest.TestCase):
+    def _make_source(
+        self,
+        *,
+        pane_id="pane-1",
+        agent="codex",
+        session_id="abc123def456",
+        checkout_path="/tmp/repo",
+        repo_root="/tmp/repo",
+    ):
+        return migrate.SourceSession(
+            pane_id=pane_id,
+            workspace_id="ws-1",
+            agent=agent,
+            session_id=session_id,
+            status="idle",
+            checkout_path=checkout_path,
+            repo_root=repo_root,
+        )
+
+    def test_classifies_semantic_prefixes_and_deduplicates_leading_tokens(self):
+        cases = [
+            ("Fix login timeout", "fix/login-timeout"),
+            ("Login crash on startup", "fix/login-crash-on-startup"),
+            ("Resolve token error", "fix/resolve-token-error"),
+            ("chore: bump deps", "chore/bump-deps"),
+            ("Refactor auth middleware", "chore/refactor-auth-middleware"),
+            ("Update docs for install", "chore/update-docs-for-install"),
+            ("feat: add oauth", "feat/add-oauth"),
+            ("feature: dark mode", "feat/dark-mode"),
+            ("feat: fix display glitch", "feat/fix-display-glitch"),
+            ("Add dark mode toggle", "feat/add-dark-mode-toggle"),
+        ]
+        source = self._make_source()
+        for raw_title, expected in cases:
+            with self.subTest(title=raw_title):
+                snapshot = make_snapshot(pane_id="pane-1", label=raw_title)
+                actual = migrate.suggest_branch_name(
+                    snapshot,
+                    source,
+                    branch_exists_fn=lambda _path, _branch: False,
+                )
+                self.assertEqual(actual, expected)
+
+    def test_candidate_priority_and_repo_suffix_stripping(self):
+        source = self._make_source(checkout_path="/work/repo.wt-1", repo_root="/work/repo")
+
+        snap_label = make_snapshot(
+            label="Fix crash | repo",
+            title="Add other feature",
+            terminal_title_stripped="Refactor stuff",
+            tab_label="Tab fallback",
+        )
+        self.assertEqual(
+            migrate.suggest_branch_name(snap_label, source, branch_exists_fn=lambda _p, _b: False),
+            "fix/crash",
+        )
+
+        snap_title = make_snapshot(
+            label="",
+            title="Reply OK | REPO",
+            terminal_title_stripped="Refactor stuff",
+            tab_label="Tab fallback",
+        )
+        self.assertEqual(
+            migrate.suggest_branch_name(snap_title, source, branch_exists_fn=lambda _p, _b: False),
+            "feat/reply-ok",
+        )
+
+        snap_term = make_snapshot(
+            label="   ",
+            title="codex",
+            terminal_title_stripped="Cleanup cache | repo.wt-1",
+            tab_label="Tab fallback",
+        )
+        self.assertEqual(
+            migrate.suggest_branch_name(snap_term, source, branch_exists_fn=lambda _p, _b: False),
+            "chore/cleanup-cache",
+        )
+
+        snap_tab = make_snapshot(
+            label="1",
+            title="GitHub Copilot",
+            terminal_title_stripped="repo",
+            tab_id="tab-9",
+            tabs=[
+                {"tab_id": "tab-other", "label": "Wrong tab"},
+                {"tab_id": "tab-9", "label": "Add search index"},
+            ],
+        )
+        self.assertEqual(
+            migrate.suggest_branch_name(snap_tab, source, branch_exists_fn=lambda _p, _b: False),
+            "feat/add-search-index",
+        )
+
+    def test_ignores_generic_numeric_repo_and_empty_prefix_titles(self):
+        source = self._make_source(agent="copilot", session_id="9f8e7d6c", checkout_path="/code/repo", repo_root="/code/repo")
+        ignored = [
+            "1",
+            "42",
+            "repo",
+            "REPO",
+            "codex",
+            "Copilot",
+            "agy",
+            "GitHub Copilot",
+            "Antigravity",
+            "Antigravity CLI",
+            "codex | repo",
+            "Fix",
+            "chore:",
+            "feat",
+        ]
+        for candidate in ignored:
+            with self.subTest(candidate=candidate):
+                snapshot = make_snapshot(label=candidate, tab_label="Repair build script")
+                self.assertEqual(
+                    migrate.suggest_branch_name(snapshot, source, branch_exists_fn=lambda _p, _b: False),
+                    "fix/repair-build-script",
+                )
+
+                snapshot_no_fallback = make_snapshot(label=candidate)
+                self.assertEqual(
+                    migrate.suggest_branch_name(
+                        snapshot_no_fallback,
+                        source,
+                        branch_exists_fn=lambda _p, _b: False,
+                    ),
+                    "chore/copilot-9f8e7d",
+                )
+
+    def test_non_ascii_title_uses_next_english_candidate_or_session_fallback(self):
+        source = self._make_source(agent="agy", session_id="a1b2c3d4")
+
+        with_tab_english = make_snapshot(label="修正登入問題", tab_label="Fix auth flow")
+        self.assertEqual(
+            migrate.suggest_branch_name(with_tab_english, source, branch_exists_fn=lambda _p, _b: False),
+            "fix/auth-flow",
+        )
+
+        only_cjk = make_snapshot(label="修正登入問題", tab_label="開發新功能")
+        self.assertEqual(
+            migrate.suggest_branch_name(only_cjk, source, branch_exists_fn=lambda _p, _b: False),
+            "chore/agy-a1b2c3",
+        )
+
+        empty_sid_source = self._make_source(agent="codex", session_id="---")
+        self.assertEqual(
+            migrate.suggest_branch_name(only_cjk, empty_sid_source, branch_exists_fn=lambda _p, _b: False),
+            "chore/codex-session",
+        )
+
+    def test_truncates_slug_at_40_chars_on_word_boundary_or_hard_slices_long_token(self):
+        source = self._make_source()
+        long_title = "Add extremely comprehensive session migration handler for linked worktrees"
+        snapshot = make_snapshot(label=long_title)
+        suggested = migrate.suggest_branch_name(
+            snapshot,
+            source,
+            branch_exists_fn=lambda _p, _b: False,
+        )
+        prefix, slug = suggested.split("/", 1)
+        self.assertEqual(prefix, "feat")
+        self.assertLessEqual(len(slug), 40)
+        self.assertEqual(slug, "add-extremely-comprehensive-session")
+
+        single_long_token = "a" * 55
+        single_token_snap = make_snapshot(label=single_long_token)
+        single_suggested = migrate.suggest_branch_name(
+            single_token_snap,
+            source,
+            branch_exists_fn=lambda _p, _b: False,
+        )
+        self.assertEqual(single_suggested, f"feat/{'a' * 40}")
+
+    def test_avoids_local_branch_collisions_with_fake_predicate(self):
+        source = self._make_source(agent="codex", session_id="abc123def")
+        snapshot = make_snapshot(label="Fix login timeout")
+
+        existing = {"fix/login-timeout"}
+        self.assertEqual(
+            migrate.suggest_branch_name(
+                snapshot,
+                source,
+                branch_exists_fn=lambda _p, b: b in existing,
+            ),
+            "fix/login-timeout-abc123",
+        )
+
+        existing_with_sid = {"fix/login-timeout", "fix/login-timeout-abc123"}
+        self.assertEqual(
+            migrate.suggest_branch_name(
+                snapshot,
+                source,
+                branch_exists_fn=lambda _p, b: b in existing_with_sid,
+            ),
+            "fix/login-timeout-2",
+        )
+
+        existing_with_2 = {"fix/login-timeout", "fix/login-timeout-abc123", "fix/login-timeout-2"}
+        self.assertEqual(
+            migrate.suggest_branch_name(
+                snapshot,
+                source,
+                branch_exists_fn=lambda _p, b: b in existing_with_2,
+            ),
+            "fix/login-timeout-3",
+        )
+
+        fallback_snapshot = make_snapshot(label="修正問題")
+        existing_fallback = {"chore/codex-abc123"}
+        self.assertEqual(
+            migrate.suggest_branch_name(
+                fallback_snapshot,
+                source,
+                branch_exists_fn=lambda _p, b: b in existing_fallback,
+            ),
+            "chore/codex-abc123-2",
+        )
+
+    def test_avoids_local_branch_collisions_against_real_git_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "repo"
+            repo_dir.mkdir()
+            subprocess.run(["git", "init", str(repo_dir)], check=True, capture_output=True, text=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo_dir),
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "init",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "branch", "fix/login-timeout"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            source = self._make_source(
+                session_id="deadbeef",
+                checkout_path=str(repo_dir),
+                repo_root=str(repo_dir),
+            )
+            snapshot = make_snapshot(label="Fix login timeout")
+            self.assertEqual(
+                migrate.suggest_branch_name(snapshot, source),
+                "fix/login-timeout-deadbe",
+            )
+
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "branch", "fix/login-timeout-deadbe"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                migrate.suggest_branch_name(snapshot, source),
+                "fix/login-timeout-2",
+            )
+
+
+class WorktreeCreationAndSpaceOpeningTest(unittest.TestCase):
+    def test_prompt_branch_name_accepts_default_overrides_and_cancels(self):
+        prompts = []
+
+        def accept_empty(prompt):
+            prompts.append(prompt)
+            return ""
+
+        self.assertEqual(
+            migrate.prompt_branch_name(
+                "fix/login-timeout",
+                input_fn=accept_empty,
+                output_stream=io.StringIO(),
+            ),
+            "fix/login-timeout",
+        )
+        self.assertEqual(
+            prompts,
+            ["Branch name [fix/login-timeout] (Enter to accept, Ctrl+C to cancel): "],
+        )
+
+        self.assertEqual(
+            migrate.prompt_branch_name(
+                "fix/login-timeout",
+                input_fn=lambda _: "   \t ",
+                output_stream=io.StringIO(),
+            ),
+            "fix/login-timeout",
+        )
+
+        self.assertEqual(
+            migrate.prompt_branch_name(
+                "fix/login-timeout",
+                input_fn=lambda _: "  feat/custom-branch  ",
+                output_stream=io.StringIO(),
+            ),
+            "feat/custom-branch",
+        )
+
+        for exc_type in (EOFError, KeyboardInterrupt):
+            out = io.StringIO()
+
+            def raising_input(_prompt):
+                raise exc_type()
+
+            self.assertIsNone(
+                migrate.prompt_branch_name(
+                    "fix/login-timeout",
+                    input_fn=raising_input,
+                    output_stream=out,
+                )
+            )
+            self.assertEqual(out.getvalue(), "\n")
+
+    def test_parse_worktree_json_valid_and_invalid(self):
+        raw = json.dumps(
+            {
+                "action": "created",
+                "branch": "feat/clean",
+                "path": "/tmp/repo.feat-clean",
+                "created_branch": True,
+                "base_branch": "main",
+            }
+        )
+        self.assertEqual(migrate.parse_worktree_json(raw), ("feat/clean", "/tmp/repo.feat-clean"))
+
+        for bad in ("", "not-json", "[]", json.dumps({"branch": "feat/clean"}), json.dumps({"path": "/a"})):
+            with self.subTest(bad=bad):
+                with self.assertRaises(migrate.MigrationError):
+                    migrate.parse_worktree_json(bad)
+
+    def test_create_clean_worktree_uses_default_base(self):
+        recorded_cmds = []
+
+        def fake_wt(cmd):
+            recorded_cmds.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"branch": "feat/x", "path": "/repo.feat-x"}),
+                stderr="",
+            )
+
+        self.assertEqual(
+            migrate.create_clean_worktree("/repo", "feat/x", run_wt=fake_wt),
+            ("feat/x", "/repo.feat-x"),
+        )
+        self.assertEqual(
+            recorded_cmds[-1],
+            ["wt", "-C", "/repo", "switch", "--create", "feat/x", "--no-cd", "--format", "json"],
+        )
+
+    def test_create_clean_worktree_nonzero_exit_raises_without_touching_herdr(self):
+        def failing_wt(cmd):
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr="error: branch 'feat/x' already exists",
+            )
+
+        with patch.object(migrate, "run_herdr_json") as herdr_mock:
+            with self.assertRaises(migrate.MigrationError) as ctx:
+                migrate.create_clean_worktree("/repo", "feat/x", run_wt=failing_wt)
+            self.assertIn("already exists", ctx.exception.message)
+            herdr_mock.assert_not_called()
+
+    def test_open_worktree_target_uses_root_pane_when_not_already_open(self):
+        calls = []
+
+        def fake_herdr(args):
+            calls.append(list(args))
+            return {
+                "result": {
+                    "already_open": False,
+                    "workspace": {"workspace_id": "ws-new"},
+                    "tab": {"tab_id": "tab-1"},
+                    "root_pane": {"pane_id": "pane-new"},
+                }
+            }
+
+        target = migrate.open_worktree_target("/repo.feat-x", "feat/x", run_herdr=fake_herdr)
+        self.assertEqual(
+            target,
+            migrate.WorktreeTarget(
+                branch="feat/x",
+                path="/repo.feat-x",
+                workspace_id="ws-new",
+                tab_id="tab-1",
+                pane_id="pane-new",
+                opened_new_tab=False,
+            ),
+        )
+        self.assertEqual(calls, [["worktree", "open", "--path", "/repo.feat-x", "--focus"]])
+
+    def test_open_worktree_target_passes_cwd_when_repo_root_is_provided(self):
+        calls = []
+
+        def fake_herdr(args):
+            calls.append(list(args))
+            return {
+                "result": {
+                    "already_open": False,
+                    "workspace": {"workspace_id": "ws-new"},
+                    "tab": {"tab_id": "tab-1"},
+                    "root_pane": {"pane_id": "pane-new"},
+                }
+            }
+
+        target = migrate.open_worktree_target(
+            "/repo.feat-x",
+            "feat/x",
+            repo_root="/repo",
+            run_herdr=fake_herdr,
+        )
+        self.assertEqual(target.pane_id, "pane-new")
+        self.assertEqual(
+            calls,
+            [["worktree", "open", "--cwd", "/repo", "--path", "/repo.feat-x", "--focus"]],
+        )
+
+    def test_open_worktree_target_opens_new_tab_when_already_open(self):
+        calls = []
+
+        def fake_herdr(args):
+            calls.append(list(args))
+            if args[:2] == ["worktree", "open"]:
+                return {
+                    "result": {
+                        "already_open": True,
+                        "workspace": {"workspace_id": "ws-existing"},
+                        "tab": {"tab_id": "tab-old"},
+                        "root_pane": {"pane_id": "pane-old"},
+                    }
+                }
+            if args[:2] == ["tab", "create"]:
+                return {
+                    "result": {
+                        "tab": {"tab_id": "tab-fresh"},
+                        "root_pane": {"pane_id": "pane-fresh"},
+                    }
+                }
+            raise AssertionError(f"Unexpected herdr call: {args}")
+
+        target = migrate.open_worktree_target("/repo.feat-x", "feat/x", run_herdr=fake_herdr)
+        self.assertEqual(
+            target,
+            migrate.WorktreeTarget(
+                branch="feat/x",
+                path="/repo.feat-x",
+                workspace_id="ws-existing",
+                tab_id="tab-fresh",
+                pane_id="pane-fresh",
+                opened_new_tab=True,
+            ),
+        )
+        self.assertEqual(
+            calls,
+            [
+                ["worktree", "open", "--path", "/repo.feat-x", "--focus"],
+                ["tab", "create", "--workspace", "ws-existing", "--cwd", "/repo.feat-x", "--focus"],
+            ],
+        )
+
+    def test_run_herdr_json_parses_success_and_structured_errors(self):
+        ok_proc = subprocess.CompletedProcess(
+            ["/bin/herdr", "api", "snapshot"],
+            0,
+            stdout=json.dumps({"result": {"snapshot": {"panes": []}}}),
+            stderr="",
+        )
+        with patch.object(subprocess, "run", return_value=ok_proc) as run_mock:
+            data = migrate.run_herdr_json(["api", "snapshot"], herdr_bin="/bin/herdr")
+        self.assertEqual(data, {"result": {"snapshot": {"panes": []}}})
+        self.assertEqual(run_mock.call_args.args[0], ["/bin/herdr", "api", "snapshot"])
+
+        err_proc = subprocess.CompletedProcess(
+            ["herdr", "pane", "close", "pane-1"],
+            1,
+            stdout="",
+            stderr=json.dumps(
+                {
+                    "error": {
+                        "code": "workspace_group_close_required",
+                        "message": "pass --group to close linked worktrees",
+                    }
+                }
+            ),
+        )
+        with patch.object(subprocess, "run", return_value=err_proc):
+            with self.assertRaises(migrate.HerdrCommandError) as ctx:
+                migrate.run_herdr_json(["pane", "close", "pane-1"])
+        self.assertEqual(ctx.exception.code, "workspace_group_close_required")
+        self.assertIn("--group", ctx.exception.message)
+
+    def test_run_herdr_json_accepts_empty_stdout_and_rejects_malformed_stdout_on_exit_zero(self):
+        for empty_stdout in ("", "  \n\t "):
+            with self.subTest(stdout=empty_stdout):
+                empty_proc = subprocess.CompletedProcess(
+                    ["herdr", "pane", "send-text", "pane-1", "/exit"],
+                    0,
+                    stdout=empty_stdout,
+                    stderr="",
+                )
+                with patch.object(subprocess, "run", return_value=empty_proc):
+                    self.assertEqual(
+                        migrate.run_herdr_json(["pane", "send-text", "pane-1", "/exit"]),
+                        {},
+                    )
+
+        for bad_stdout in ("not-json", "[]"):
+            with self.subTest(stdout=bad_stdout):
+                bad_proc = subprocess.CompletedProcess(
+                    ["herdr", "pane", "get", "pane-1"],
+                    0,
+                    stdout=bad_stdout,
+                    stderr="",
+                )
+                with patch.object(subprocess, "run", return_value=bad_proc):
+                    with self.assertRaises(migrate.HerdrCommandError):
+                        migrate.run_herdr_json(["pane", "get", "pane-1"])
 
 
 if __name__ == "__main__":
