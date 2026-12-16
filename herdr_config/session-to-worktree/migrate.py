@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, TextIO
@@ -32,9 +35,21 @@ class WorktreeTarget:
 
 
 @dataclass(frozen=True)
+class HandoffOutcome:
+    target: WorktreeTarget
+    source_closed: bool
+    warning: str | None = None
+
+
+@dataclass(frozen=True)
 class AgentSpec:
     kind: str
+    exit_input: str
+    exit_fallback_keys: tuple[str, ...]
+    start_mode: str
     missing_session_hint: str
+    resume_command_builder: Callable[[WorktreeTarget, str, int], list[str]]
+    recovery_command_builder: Callable[[str, str], str]
 
 
 class MigrationError(Exception):
@@ -56,31 +71,132 @@ class HerdrCommandError(MigrationError):
         self.code = code
 
 
+WORKSPACE_GROUP_CLOSE_ERROR = "workspace_group_close_required"
+AGENT_NOT_READY_ERROR = "agent_not_ready"
+HERDR_TIMEOUT_GRACE_SECONDS = 10.0
+
+
+def agent_instance_name(agent: str, target_pane_id: str) -> str:
+    prefix = re.sub(r"[^a-z0-9_-]+", "-", agent.lower()).strip("-") or "agent"
+    if not ("a" <= prefix[0] <= "z"):
+        prefix = f"a-{prefix}"
+    suffix = re.sub(r"[^a-z0-9_-]+", "-", target_pane_id.lower()).strip("-") or "pane"
+    candidate = f"{prefix}-{suffix}"
+    if len(candidate) <= 32:
+        return candidate
+    digest = hashlib.sha1(target_pane_id.encode("utf-8")).hexdigest()[:6]
+    max_suffix = max(0, 32 - len(prefix) - 1 - 1 - len(digest))
+    trimmed_suffix = suffix[:max_suffix].rstrip("-")
+    if trimmed_suffix:
+        return f"{prefix}-{trimmed_suffix}-{digest}"[:32]
+    return f"{prefix}-{digest}"[:32]
+
+
+def _codex_start_command(target: WorktreeTarget, session_id: str, timeout_ms: int) -> list[str]:
+    return [
+        "agent",
+        "start",
+        agent_instance_name("codex", target.pane_id),
+        "--kind",
+        "codex",
+        "--pane",
+        target.pane_id,
+        "--timeout",
+        str(timeout_ms),
+        "--",
+        "resume",
+        "-C",
+        target.path,
+        session_id,
+    ]
+
+
+def _copilot_start_command(target: WorktreeTarget, session_id: str, timeout_ms: int) -> list[str]:
+    del timeout_ms
+    return [
+        "pane",
+        "run",
+        target.pane_id,
+        f"env COPILOT_DISABLE_RESUME_AUTO_CD=1 copilot --resume={shlex.quote(session_id)}",
+    ]
+
+
+def _agy_start_command(target: WorktreeTarget, session_id: str, timeout_ms: int) -> list[str]:
+    return [
+        "agent",
+        "start",
+        agent_instance_name("agy", target.pane_id),
+        "--kind",
+        "agy",
+        "--pane",
+        target.pane_id,
+        "--timeout",
+        str(timeout_ms),
+        "--",
+        "--conversation",
+        session_id,
+    ]
+
+
+def _codex_recovery_command(wt_path: str, session_id: str) -> str:
+    q_path = shlex.quote(wt_path)
+    q_sid = shlex.quote(session_id)
+    return f"cd {q_path} && codex resume -C {q_path} {q_sid}"
+
+
+def _copilot_recovery_command(wt_path: str, session_id: str) -> str:
+    q_path = shlex.quote(wt_path)
+    q_sid = shlex.quote(session_id)
+    return f"cd {q_path} && env COPILOT_DISABLE_RESUME_AUTO_CD=1 copilot --resume={q_sid}"
+
+
+def _agy_recovery_command(wt_path: str, session_id: str) -> str:
+    q_path = shlex.quote(wt_path)
+    q_sid = shlex.quote(session_id)
+    return f"cd {q_path} && agy --conversation {q_sid}"
+
+
 AGENTS: dict[str, AgentSpec] = {
     "codex": AgentSpec(
         kind="codex",
+        exit_input="/exit",
+        exit_fallback_keys=("ctrl+c",),
+        start_mode="agent_start",
         missing_session_hint=(
             "Herdr did not report a Codex session ID. "
             "Run `herdr integration install codex` and restart codex."
         ),
+        resume_command_builder=_codex_start_command,
+        recovery_command_builder=_codex_recovery_command,
     ),
     "copilot": AgentSpec(
         kind="copilot",
+        exit_input="/exit",
+        exit_fallback_keys=(),
+        start_mode="pane_run",
         missing_session_hint=(
             "Herdr did not report a Copilot session ID. "
             "Run `herdr integration install copilot` and restart copilot."
         ),
+        resume_command_builder=_copilot_start_command,
+        recovery_command_builder=_copilot_recovery_command,
     ),
     "agy": AgentSpec(
         kind="agy",
+        exit_input="/exit",
+        exit_fallback_keys=(),
+        start_mode="agent_start",
         missing_session_hint=(
             "Herdr did not report an agy session ID. "
             "Run `herdr integration install antigravity-cli` and restart agy."
         ),
+        resume_command_builder=_agy_start_command,
+        recovery_command_builder=_agy_recovery_command,
     ),
 }
 
 READY_STATUSES = frozenset({"idle", "done"})
+STARTED_STATUSES = READY_STATUSES | frozenset({"blocked"})
 BUSY_STATUSES = frozenset({"working", "blocked"})
 
 MAX_BRANCH_SLUG_LENGTH = 40
@@ -638,3 +754,345 @@ def open_worktree_target(
         pane_id=pane_id,
         opened_new_tab=False,
     )
+
+
+def _require_agent_spec(agent: str) -> AgentSpec:
+    spec = AGENTS.get(agent)
+    if spec is None:
+        supported = ", ".join(AGENTS)
+        raise MigrationError(f"Unsupported agent '{agent}'. Supported agents: {supported}.")
+    return spec
+
+
+def _invoke_herdr(
+    args: Sequence[str],
+    run_herdr: Callable[[Sequence[str]], Mapping[str, Any]] | None,
+    *,
+    timeout: float | None = None,
+) -> Mapping[str, Any]:
+    if run_herdr is None or run_herdr is run_herdr_json:
+        if timeout is not None:
+            return run_herdr_json(args, timeout=timeout)
+        return run_herdr_json(args)
+    return run_herdr(args)
+
+
+def _extract_pane_from_get(resp: Mapping[str, Any], pane_id: str) -> Mapping[str, Any]:
+    result = resp.get("result")
+    pane = result.get("pane") if isinstance(result, Mapping) else None
+    if not isinstance(pane, Mapping):
+        raise HerdrCommandError(
+            f"Unexpected response from `herdr pane get {pane_id}`: missing `result.pane`."
+        )
+    return pane
+
+
+def _extract_snapshot(resp: Mapping[str, Any]) -> Mapping[str, Any]:
+    result = resp.get("result")
+    if isinstance(result, Mapping):
+        nested = result.get("snapshot")
+        if isinstance(nested, Mapping):
+            return nested
+        if "panes" in result or "focused_pane_id" in result:
+            return result
+    if "panes" in resp or "focused_pane_id" in resp:
+        return resp
+    raise HerdrCommandError("Unexpected response from `herdr api snapshot`: missing snapshot.")
+
+
+def format_recovery_command(agent: str, wt_path: str, session_id: str) -> str:
+    spec = _require_agent_spec(agent)
+    return spec.recovery_command_builder(wt_path, session_id)
+
+
+def stop_source_agent(
+    source: SourceSession,
+    *,
+    run_herdr: Callable[[Sequence[str]], Mapping[str, Any]] | None = None,
+    timeout: float = 10.0,
+    poll_interval: float = 0.25,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+) -> None:
+    spec = _require_agent_spec(source.agent)
+    _invoke_herdr(["pane", "send-text", source.pane_id, spec.exit_input], run_herdr)
+    sleep_fn(min(0.05, poll_interval))
+    _invoke_herdr(["pane", "send-keys", source.pane_id, "enter"], run_herdr)
+
+    start = monotonic_fn()
+    deadline = start + timeout
+    fallback_at = start + (timeout / 2.0)
+    fallback_sent = False
+
+    while True:
+        resp = _invoke_herdr(["pane", "get", source.pane_id], run_herdr)
+        pane = _extract_pane_from_get(resp, source.pane_id)
+        if not _non_empty_str(pane.get("agent")):
+            return
+
+        now = monotonic_fn()
+        if now >= deadline:
+            raise MigrationError(
+                f"Timed out after {timeout:.1f}s waiting for {source.agent} in pane "
+                f"'{source.pane_id}' to exit cleanly. Source pane was left open."
+            )
+
+        if spec.exit_fallback_keys and not fallback_sent and now >= fallback_at:
+            _invoke_herdr(
+                ["agent", "send-keys", source.pane_id, *spec.exit_fallback_keys],
+                run_herdr,
+            )
+            fallback_sent = True
+
+        remaining = deadline - now
+        sleep_fn(min(poll_interval, remaining) if remaining > 0 else poll_interval)
+
+
+def _is_target_agent_started(pane: Mapping[str, Any], expected_agent: str) -> bool:
+    return (
+        _non_empty_str(pane.get("agent")) == expected_agent
+        and _non_empty_str(pane.get("agent_status")) in STARTED_STATUSES
+    )
+
+
+def start_target_agent(
+    source: SourceSession,
+    target: WorktreeTarget,
+    *,
+    run_herdr: Callable[[Sequence[str]], Mapping[str, Any]] | None = None,
+    timeout: float = 30.0,
+    poll_interval: float = 0.25,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+) -> None:
+    spec = _require_agent_spec(source.agent)
+    recovery = format_recovery_command(source.agent, target.path, source.session_id)
+    timeout_ms = max(1, int(timeout * 1000))
+    launch_cmd = spec.resume_command_builder(target, source.session_id, timeout_ms)
+    subprocess_timeout = (
+        timeout + HERDR_TIMEOUT_GRACE_SECONDS if spec.start_mode == "agent_start" else None
+    )
+
+    try:
+        _invoke_herdr(launch_cmd, run_herdr, timeout=subprocess_timeout)
+    except HerdrCommandError as exc:
+        if spec.start_mode == "agent_start" and exc.code == AGENT_NOT_READY_ERROR:
+            try:
+                resp = _invoke_herdr(["pane", "get", target.pane_id], run_herdr)
+                pane = _extract_pane_from_get(resp, target.pane_id)
+            except HerdrCommandError:
+                pane = None
+            if pane is not None and _is_target_agent_started(pane, spec.kind):
+                return
+        raise MigrationError(
+            f"Failed to start {source.agent} in worktree '{target.path}': {exc.message}",
+            recovery_command=recovery,
+        ) from exc
+
+    if spec.start_mode == "agent_start":
+        return
+
+    deadline = monotonic_fn() + timeout
+    while True:
+        try:
+            resp = _invoke_herdr(["pane", "get", target.pane_id], run_herdr)
+            pane = _extract_pane_from_get(resp, target.pane_id)
+        except HerdrCommandError as exc:
+            raise MigrationError(
+                f"Failed to verify {source.agent} readiness in pane '{target.pane_id}': "
+                f"{exc.message}",
+                recovery_command=recovery,
+            ) from exc
+
+        if _is_target_agent_started(pane, spec.kind):
+            return
+
+        now = monotonic_fn()
+        if now >= deadline:
+            raise MigrationError(
+                f"Timed out after {timeout:.1f}s waiting for {source.agent} to become ready "
+                f"in worktree '{target.path}'.",
+                recovery_command=recovery,
+            )
+
+        remaining = deadline - now
+        sleep_fn(min(poll_interval, remaining) if remaining > 0 else poll_interval)
+
+
+def is_workspace_group_close_error(exc: HerdrCommandError) -> bool:
+    message = exc.message.lower()
+    if exc.code == WORKSPACE_GROUP_CLOSE_ERROR or WORKSPACE_GROUP_CLOSE_ERROR in message:
+        return True
+    return exc.code == "confirmation_required" and "worktree group" in message
+
+
+def _focus_target(
+    target: WorktreeTarget,
+    run_herdr: Callable[[Sequence[str]], Mapping[str, Any]] | None,
+) -> None:
+    try:
+        _invoke_herdr(["agent", "focus", target.pane_id], run_herdr)
+    except HerdrCommandError:
+        try:
+            _invoke_herdr(["tab", "focus", target.tab_id], run_herdr)
+        except HerdrCommandError:
+            pass
+
+
+def close_source_pane(
+    source: SourceSession,
+    target: WorktreeTarget,
+    *,
+    run_herdr: Callable[[Sequence[str]], Mapping[str, Any]] | None = None,
+) -> HandoffOutcome:
+    try:
+        _invoke_herdr(["pane", "close", source.pane_id], run_herdr)
+    except HerdrCommandError as exc:
+        if not is_workspace_group_close_error(exc):
+            raise
+        _focus_target(target, run_herdr)
+        return HandoffOutcome(
+            target=target,
+            source_closed=False,
+            warning=(
+                f"Migrated {source.agent} to '{target.branch}' ({target.path}). "
+                "The source agent exited, but the parent workspace shell remained open "
+                "because it owns linked worktrees."
+            ),
+        )
+
+    _focus_target(target, run_herdr)
+    return HandoffOutcome(target=target, source_closed=True, warning=None)
+
+
+def migrate_session(
+    *,
+    env: Mapping[str, str] | None = None,
+    run_herdr: Callable[[Sequence[str]], Mapping[str, Any]] | None = None,
+    run_wt: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+    git_toplevel_fn: Callable[[str], str | None] | None = None,
+    branch_exists_fn: Callable[[str, str], bool] | None = None,
+    input_fn: Callable[[str], str] = input,
+    output_stream: TextIO | None = None,
+    stop_timeout: float = 10.0,
+    start_timeout: float = 30.0,
+    poll_interval: float = 0.25,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+) -> HandoffOutcome | None:
+    effective_env = os.environ if env is None else env
+    stream = output_stream if output_stream is not None else sys.stdout
+
+    snapshot_resp = _invoke_herdr(["api", "snapshot"], run_herdr)
+    snapshot = _extract_snapshot(snapshot_resp)
+    pane_id = extract_focused_pane_id(effective_env, snapshot)
+    source = resolve_source_session(snapshot, pane_id, git_toplevel_fn=git_toplevel_fn)
+
+    stream.write(
+        f"Migrating {source.agent} session {source.session_id}\n"
+        f"Source checkout: {source.checkout_path}\n"
+    )
+    stream.flush()
+
+    suggested_branch = suggest_branch_name(
+        snapshot,
+        source,
+        branch_exists_fn=branch_exists_fn,
+    )
+    requested_branch = prompt_branch_name(
+        suggested_branch,
+        input_fn=input_fn,
+        output_stream=stream,
+    )
+    if requested_branch is None:
+        return None
+
+    branch, wt_path = create_clean_worktree(
+        source.checkout_path,
+        requested_branch,
+        run_wt=run_wt,
+    )
+    target = open_worktree_target(
+        wt_path,
+        branch,
+        repo_root=source.repo_root or source.checkout_path,
+        run_herdr=run_herdr,
+    )
+    stop_source_agent(
+        source,
+        run_herdr=run_herdr,
+        timeout=stop_timeout,
+        poll_interval=poll_interval,
+        sleep_fn=sleep_fn,
+        monotonic_fn=monotonic_fn,
+    )
+    start_target_agent(
+        source,
+        target,
+        run_herdr=run_herdr,
+        timeout=start_timeout,
+        poll_interval=poll_interval,
+        sleep_fn=sleep_fn,
+        monotonic_fn=monotonic_fn,
+    )
+    return close_source_pane(source, target, run_herdr=run_herdr)
+
+
+def _wait_for_enter(input_fn: Callable[[str], str], output_stream: TextIO) -> None:
+    try:
+        input_fn("Press Enter to close...")
+    except (EOFError, KeyboardInterrupt):
+        output_stream.write("\n")
+
+
+def run_overlay(
+    *,
+    env: Mapping[str, str] | None = None,
+    run_herdr: Callable[[Sequence[str]], Mapping[str, Any]] | None = None,
+    run_wt: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+    git_toplevel_fn: Callable[[str], str | None] | None = None,
+    branch_exists_fn: Callable[[str, str], bool] | None = None,
+    input_fn: Callable[[str], str] = input,
+    output_stream: TextIO | None = None,
+    stop_timeout: float = 10.0,
+    start_timeout: float = 30.0,
+    poll_interval: float = 0.25,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+) -> int:
+    stream = output_stream if output_stream is not None else sys.stdout
+    try:
+        outcome = migrate_session(
+            env=env,
+            run_herdr=run_herdr,
+            run_wt=run_wt,
+            git_toplevel_fn=git_toplevel_fn,
+            branch_exists_fn=branch_exists_fn,
+            input_fn=input_fn,
+            output_stream=stream,
+            stop_timeout=stop_timeout,
+            start_timeout=start_timeout,
+            poll_interval=poll_interval,
+            sleep_fn=sleep_fn,
+            monotonic_fn=monotonic_fn,
+        )
+    except MigrationError as exc:
+        stream.write(f"Error: {exc.message}\n")
+        if exc.recovery_command:
+            stream.write(f"Manual recovery: {exc.recovery_command}\n")
+        stream.flush()
+        _wait_for_enter(input_fn, stream)
+        return 1
+
+    if outcome is None:
+        return 0
+
+    if outcome.warning:
+        stream.write(f"Warning: {outcome.warning}\n")
+        stream.flush()
+        _wait_for_enter(input_fn, stream)
+        return 0
+
+    stream.write(f"Migrated session to '{outcome.target.branch}' ({outcome.target.path}).\n")
+    stream.flush()
+    return 0

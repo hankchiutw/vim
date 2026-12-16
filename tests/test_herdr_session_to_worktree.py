@@ -2,6 +2,8 @@ import importlib.util
 import io
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -816,6 +818,927 @@ class WorktreeCreationAndSpaceOpeningTest(unittest.TestCase):
                     with self.assertRaises(migrate.HerdrCommandError):
                         migrate.run_herdr_json(["pane", "get", "pane-1"])
 
+
+class FakeClock:
+    def __init__(self, start=0.0):
+        self.now = start
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class AgentHandoffAndCloseTest(unittest.TestCase):
+    def _make_source(
+        self,
+        *,
+        agent="codex",
+        pane_id="pane-src",
+        workspace_id="ws-src",
+        session_id="sess-123",
+        checkout_path="/repo",
+    ):
+        return migrate.SourceSession(
+            pane_id=pane_id,
+            workspace_id=workspace_id,
+            agent=agent,
+            session_id=session_id,
+            status="idle",
+            checkout_path=checkout_path,
+        )
+
+    def _make_target(
+        self,
+        *,
+        branch="feat/clean",
+        path="/repo.feat-clean",
+        workspace_id="ws-wt",
+        tab_id="tab-wt",
+        pane_id="pane-wt",
+    ):
+        return migrate.WorktreeTarget(
+            branch=branch,
+            path=path,
+            workspace_id=workspace_id,
+            tab_id=tab_id,
+            pane_id=pane_id,
+            opened_new_tab=False,
+        )
+
+    def test_agent_instance_name_is_valid_and_unique_per_pane(self):
+        pattern = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+        for agent in ("codex", "copilot", "agy"):
+            for pane_id in (
+                "pane-1",
+                "Pane:42/Root",
+                "pane-00000000-0000-0000-0000-000000000001",
+                "pane-00000000-0000-0000-0000-000000000002",
+                "!!!",
+            ):
+                name = migrate.agent_instance_name(agent, pane_id)
+                self.assertRegex(name, pattern)
+
+        long_a = migrate.agent_instance_name("codex", "pane-" + "0" * 30 + "1")
+        long_b = migrate.agent_instance_name("codex", "pane-" + "0" * 30 + "2")
+        self.assertNotEqual(long_a, long_b)
+
+    def test_format_recovery_command_quotes_paths_and_session_ids(self):
+        tricky_path = "/tmp/my repo/feat's $(touch pwn)"
+        tricky_sid = "sid'$(touch pwn); echo bad"
+        q_path = shlex.quote(tricky_path)
+        q_sid = shlex.quote(tricky_sid)
+
+        self.assertEqual(
+            migrate.format_recovery_command("codex", tricky_path, tricky_sid),
+            f"cd {q_path} && codex resume -C {q_path} {q_sid}",
+        )
+        self.assertEqual(
+            migrate.format_recovery_command("copilot", tricky_path, tricky_sid),
+            f"cd {q_path} && env COPILOT_DISABLE_RESUME_AUTO_CD=1 copilot --resume={q_sid}",
+        )
+        self.assertEqual(
+            migrate.format_recovery_command("agy", tricky_path, tricky_sid),
+            f"cd {q_path} && agy --conversation {q_sid}",
+        )
+
+    def test_full_handoff_for_all_three_agents(self):
+        tricky_path = "/tmp/my repo/worktree $(safe)"
+        tricky_sid = "sess'$(touch pwn)"
+
+        for agent in ("codex", "copilot", "agy"):
+            with self.subTest(agent=agent):
+                calls = []
+                clock = FakeClock()
+                source_polls = 0
+                target_polls = 0
+                snapshot = make_snapshot(
+                    pane_id="pane-src",
+                    workspace_id="ws-src",
+                    agent=agent,
+                    session_id=tricky_sid,
+                    status="idle",
+                    checkout_path="/repo",
+                )
+
+                def fake_herdr(args):
+                    nonlocal source_polls, target_polls
+                    cmd = list(args)
+                    calls.append(cmd)
+                    if cmd == ["api", "snapshot"]:
+                        return {"result": {"snapshot": snapshot}}
+                    if cmd[:2] == ["worktree", "open"]:
+                        return {
+                            "result": {
+                                "already_open": False,
+                                "workspace": {"workspace_id": "ws-wt"},
+                                "tab": {"tab_id": "tab-wt"},
+                                "root_pane": {"pane_id": "pane-wt"},
+                            }
+                        }
+                    if cmd[:2] == ["pane", "send-text"]:
+                        return {"result": {"ok": True}}
+                    if cmd[:2] == ["pane", "send-keys"]:
+                        return {"result": {"ok": True}}
+                    if cmd == ["pane", "get", "pane-src"]:
+                        source_polls += 1
+                        return {"result": {"pane": {"pane_id": "pane-src", "agent": agent if source_polls == 1 else None}}}
+                    if cmd[:2] == ["agent", "start"]:
+                        return {"result": {"ok": True}}
+                    if cmd[:2] == ["pane", "run"]:
+                        return {"result": {"ok": True}}
+                    if cmd == ["pane", "get", "pane-wt"]:
+                        target_polls += 1
+                        if target_polls == 1:
+                            return {"result": {"pane": {"pane_id": "pane-wt", "agent": None, "agent_status": None}}}
+                        if target_polls == 2:
+                            return {"result": {"pane": {"pane_id": "pane-wt", "agent": "copilot", "agent_status": "working"}}}
+                        return {"result": {"pane": {"pane_id": "pane-wt", "agent": "copilot", "agent_status": "idle"}}}
+                    if cmd == ["pane", "close", "pane-src"]:
+                        return {"result": {"ok": True}}
+                    if cmd == ["agent", "focus", "pane-wt"]:
+                        return {"result": {"ok": True}}
+                    raise AssertionError(f"Unexpected herdr call: {cmd}")
+
+                def fake_wt(cmd):
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=json.dumps({"branch": "feat/wt", "path": tricky_path}),
+                        stderr="",
+                    )
+
+                answers = iter(["feat/wt"])
+                out = io.StringIO()
+                outcome = migrate.migrate_session(
+                    env={"SOURCE_PANE_ID": "pane-src"},
+                    run_herdr=fake_herdr,
+                    run_wt=fake_wt,
+                    git_toplevel_fn=lambda p: p,
+                    branch_exists_fn=lambda _p, _b: False,
+                    input_fn=lambda _: next(answers),
+                    output_stream=out,
+                    sleep_fn=clock.sleep,
+                    monotonic_fn=clock.monotonic,
+                )
+
+                self.assertEqual(
+                    outcome,
+                    migrate.HandoffOutcome(
+                        target=self._make_target(branch="feat/wt", path=tricky_path),
+                        source_closed=True,
+                        warning=None,
+                    ),
+                )
+
+                self.assertIn(
+                    ["worktree", "open", "--cwd", "/repo", "--path", tricky_path, "--focus"],
+                    calls,
+                )
+
+                send_text_idx = calls.index(["pane", "send-text", "pane-src", "/exit"])
+                send_enter_idx = calls.index(["pane", "send-keys", "pane-src", "enter"])
+                self.assertLess(send_text_idx, send_enter_idx)
+
+                if agent == "codex":
+                    start_cmd = next(c for c in calls if c[:2] == ["agent", "start"])
+                    self.assertEqual(
+                        start_cmd,
+                        [
+                            "agent",
+                            "start",
+                            "codex-pane-wt",
+                            "--kind",
+                            "codex",
+                            "--pane",
+                            "pane-wt",
+                            "--timeout",
+                            "30000",
+                            "--",
+                            "resume",
+                            "-C",
+                            tricky_path,
+                            tricky_sid,
+                        ],
+                    )
+                    ready_idx = calls.index(start_cmd)
+                elif agent == "agy":
+                    start_cmd = next(c for c in calls if c[:2] == ["agent", "start"])
+                    self.assertEqual(
+                        start_cmd,
+                        [
+                            "agent",
+                            "start",
+                            "agy-pane-wt",
+                            "--kind",
+                            "agy",
+                            "--pane",
+                            "pane-wt",
+                            "--timeout",
+                            "30000",
+                            "--",
+                            "--conversation",
+                            tricky_sid,
+                        ],
+                    )
+                    ready_idx = calls.index(start_cmd)
+                else:
+                    run_cmd = next(c for c in calls if c[:2] == ["pane", "run"])
+                    self.assertEqual(
+                        run_cmd,
+                        [
+                            "pane",
+                            "run",
+                            "pane-wt",
+                            f"env COPILOT_DISABLE_RESUME_AUTO_CD=1 copilot --resume={shlex.quote(tricky_sid)}",
+                        ],
+                    )
+                    self.assertEqual(
+                        shlex.split(run_cmd[3]),
+                        ["env", "COPILOT_DISABLE_RESUME_AUTO_CD=1", "copilot", f"--resume={tricky_sid}"],
+                    )
+                    ready_idx = max(i for i, c in enumerate(calls) if c == ["pane", "get", "pane-wt"])
+
+                close_idx = calls.index(["pane", "close", "pane-src"])
+                focus_idx = calls.index(["agent", "focus", "pane-wt"])
+                self.assertLess(send_enter_idx, ready_idx)
+                self.assertLess(ready_idx, close_idx)
+                self.assertLess(close_idx, focus_idx)
+
+    def test_migrate_from_linked_worktree_passes_repo_root_to_worktree_open(self):
+        calls = []
+        wt_cmds = []
+        clock = FakeClock()
+        snapshot = make_snapshot(
+            pane_id="pane-src",
+            workspace_id="ws-linked",
+            agent="codex",
+            session_id="sid-linked",
+            status="idle",
+            checkout_path="/repo.wt-1",
+            repo_root="/repo",
+        )
+
+        def fake_herdr(args):
+            cmd = list(args)
+            calls.append(cmd)
+            if cmd == ["api", "snapshot"]:
+                return {"result": {"snapshot": snapshot}}
+            if cmd[:2] == ["worktree", "open"]:
+                return {
+                    "result": {
+                        "already_open": False,
+                        "workspace": {"workspace_id": "ws-wt"},
+                        "tab": {"tab_id": "tab-wt"},
+                        "root_pane": {"pane_id": "pane-wt"},
+                    }
+                }
+            if cmd == ["pane", "get", "pane-src"]:
+                return {"result": {"pane": {"pane_id": "pane-src", "agent": None}}}
+            return {"result": {"ok": True}}
+
+        def fake_wt(cmd):
+            wt_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"branch": "feat/wt2", "path": "/repo.feat-wt2"}),
+                stderr="",
+            )
+
+        answers = iter(["feat/wt2"])
+        outcome = migrate.migrate_session(
+            env={"SOURCE_PANE_ID": "pane-src"},
+            run_herdr=fake_herdr,
+            run_wt=fake_wt,
+            git_toplevel_fn=lambda p: p,
+            branch_exists_fn=lambda _p, _b: False,
+            input_fn=lambda _: next(answers),
+            output_stream=io.StringIO(),
+            sleep_fn=clock.sleep,
+            monotonic_fn=clock.monotonic,
+        )
+
+        self.assertEqual(outcome.target.path, "/repo.feat-wt2")
+        self.assertTrue(outcome.source_closed)
+        self.assertEqual(wt_cmds[0][:3], ["wt", "-C", "/repo.wt-1"])
+        self.assertIn(
+            ["worktree", "open", "--cwd", "/repo", "--path", "/repo.feat-wt2", "--focus"],
+            calls,
+        )
+
+    def test_start_target_agent_codex_accepts_blocked_on_agent_not_ready_and_rejects_unstarted(self):
+        source = self._make_source(agent="codex", session_id="sid-trust")
+        target = self._make_target(path="/repo.feat-trust")
+        expected_recovery = migrate.format_recovery_command("codex", target.path, source.session_id)
+
+        blocked_calls = []
+
+        def fake_herdr_blocked(args):
+            cmd = list(args)
+            blocked_calls.append(cmd)
+            if cmd[:2] == ["agent", "start"]:
+                raise migrate.HerdrCommandError(
+                    "agent did not become ready before timeout",
+                    code="agent_not_ready",
+                )
+            if cmd == ["pane", "get", target.pane_id]:
+                return {
+                    "result": {
+                        "pane": {
+                            "pane_id": target.pane_id,
+                            "agent": "codex",
+                            "agent_status": "blocked",
+                        }
+                    }
+                }
+            raise AssertionError(f"Unexpected herdr call: {cmd}")
+
+        migrate.start_target_agent(source, target, run_herdr=fake_herdr_blocked)
+        self.assertEqual(blocked_calls[-1], ["pane", "get", target.pane_id])
+        self.assertFalse(
+            any(c[:2] in (["pane", "send-text"], ["pane", "send-keys"], ["agent", "send-keys"]) for c in blocked_calls)
+        )
+
+        failing_cases = [
+            ("missing_agent", {"pane_id": target.pane_id, "agent": None, "agent_status": None}),
+            ("unknown_status", {"pane_id": target.pane_id, "agent": "codex", "agent_status": "unknown"}),
+            ("wrong_agent", {"pane_id": target.pane_id, "agent": "agy", "agent_status": "blocked"}),
+            ("pane_get_error", None),
+        ]
+        for case_name, pane_payload in failing_cases:
+            with self.subTest(case=case_name):
+                def fake_herdr_fail(args, payload=pane_payload):
+                    cmd = list(args)
+                    if cmd[:2] == ["agent", "start"]:
+                        raise migrate.HerdrCommandError(
+                            "agent did not become ready",
+                            code="agent_not_ready",
+                        )
+                    if cmd == ["pane", "get", target.pane_id]:
+                        if payload is None:
+                            raise migrate.HerdrCommandError("pane gone", code="pane_not_found")
+                        return {"result": {"pane": payload}}
+                    raise AssertionError(f"Unexpected herdr call: {cmd}")
+
+                with self.assertRaises(migrate.MigrationError) as ctx:
+                    migrate.start_target_agent(source, target, run_herdr=fake_herdr_fail)
+                self.assertEqual(ctx.exception.recovery_command, expected_recovery)
+
+    def test_copilot_blocked_target_completes_handoff_while_blocked_source_is_rejected(self):
+        blocked_source_snapshot = make_snapshot(
+            pane_id="pane-src",
+            workspace_id="ws-src",
+            agent="copilot",
+            session_id="cop-blocked",
+            status="blocked",
+            checkout_path="/repo",
+        )
+        with self.assertRaises(migrate.MigrationError):
+            migrate.resolve_source_session(
+                blocked_source_snapshot,
+                "pane-src",
+                git_toplevel_fn=lambda p: p,
+            )
+
+        calls = []
+        clock = FakeClock()
+        target_polls = 0
+        snapshot = make_snapshot(
+            pane_id="pane-src",
+            workspace_id="ws-src",
+            agent="copilot",
+            session_id="cop-trust",
+            status="idle",
+            checkout_path="/repo",
+        )
+
+        def fake_herdr(args):
+            nonlocal target_polls
+            cmd = list(args)
+            calls.append(cmd)
+            if cmd == ["api", "snapshot"]:
+                return {"result": {"snapshot": snapshot}}
+            if cmd[:2] == ["worktree", "open"]:
+                return {
+                    "result": {
+                        "already_open": False,
+                        "workspace": {"workspace_id": "ws-wt"},
+                        "tab": {"tab_id": "tab-wt"},
+                        "root_pane": {"pane_id": "pane-wt"},
+                    }
+                }
+            if cmd == ["pane", "get", "pane-src"]:
+                return {"result": {"pane": {"pane_id": "pane-src", "agent": None}}}
+            if cmd == ["pane", "get", "pane-wt"]:
+                target_polls += 1
+                if target_polls == 1:
+                    return {"result": {"pane": {"pane_id": "pane-wt", "agent": None, "agent_status": None}}}
+                if target_polls == 2:
+                    return {"result": {"pane": {"pane_id": "pane-wt", "agent": "copilot", "agent_status": "working"}}}
+                return {"result": {"pane": {"pane_id": "pane-wt", "agent": "copilot", "agent_status": "blocked"}}}
+            return {"result": {"ok": True}}
+
+        def fake_wt(cmd):
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"branch": "feat/cop", "path": "/repo.feat-cop"}),
+                stderr="",
+            )
+
+        answers = iter(["feat/cop"])
+        outcome = migrate.migrate_session(
+            env={"SOURCE_PANE_ID": "pane-src"},
+            run_herdr=fake_herdr,
+            run_wt=fake_wt,
+            git_toplevel_fn=lambda p: p,
+            branch_exists_fn=lambda _p, _b: False,
+            input_fn=lambda _: next(answers),
+            output_stream=io.StringIO(),
+            sleep_fn=clock.sleep,
+            monotonic_fn=clock.monotonic,
+        )
+
+        self.assertEqual(
+            outcome,
+            migrate.HandoffOutcome(
+                target=self._make_target(branch="feat/cop", path="/repo.feat-cop"),
+                source_closed=True,
+                warning=None,
+            ),
+        )
+        close_idx = calls.index(["pane", "close", "pane-src"])
+        focus_idx = calls.index(["agent", "focus", "pane-wt"])
+        self.assertLess(close_idx, focus_idx)
+        self.assertFalse(
+            any(
+                len(c) >= 3 and c[2] == "pane-wt" and c[:2] in (["pane", "send-text"], ["pane", "send-keys"], ["agent", "send-keys"])
+                for c in calls
+            )
+        )
+
+    def test_codex_sends_ctrl_c_fallback_once_past_half_timeout(self):
+        source = self._make_source(agent="codex")
+        clock = FakeClock()
+        calls = []
+        fallback_received = False
+
+        def fake_herdr(args):
+            nonlocal fallback_received
+            cmd = list(args)
+            calls.append(cmd)
+            if cmd == ["agent", "send-keys", "pane-src", "ctrl+c"]:
+                fallback_received = True
+                return {"result": {"ok": True}}
+            if cmd == ["pane", "get", "pane-src"]:
+                return {
+                    "result": {
+                        "pane": {
+                            "pane_id": "pane-src",
+                            "agent": None if fallback_received else "codex",
+                        }
+                    }
+                }
+            return {"result": {"ok": True}}
+
+        migrate.stop_source_agent(
+            source,
+            run_herdr=fake_herdr,
+            timeout=2.0,
+            poll_interval=0.5,
+            sleep_fn=clock.sleep,
+            monotonic_fn=clock.monotonic,
+        )
+
+        fallback_calls = [c for c in calls if c[:2] == ["agent", "send-keys"]]
+        self.assertEqual(fallback_calls, [["agent", "send-keys", "pane-src", "ctrl+c"]])
+
+    def test_source_exit_timeout_aborts_before_starting_target_or_closing_source(self):
+        clock = FakeClock()
+        calls = []
+        snapshot = make_snapshot(
+            pane_id="pane-src",
+            workspace_id="ws-src",
+            agent="copilot",
+            session_id="cop-1",
+            status="idle",
+            checkout_path="/repo",
+        )
+
+        def fake_herdr(args):
+            cmd = list(args)
+            calls.append(cmd)
+            if cmd == ["api", "snapshot"]:
+                return {"result": {"snapshot": snapshot}}
+            if cmd[:2] == ["worktree", "open"]:
+                return {
+                    "result": {
+                        "already_open": False,
+                        "workspace": {"workspace_id": "ws-wt"},
+                        "tab": {"tab_id": "tab-wt"},
+                        "root_pane": {"pane_id": "pane-wt"},
+                    }
+                }
+            if cmd == ["pane", "get", "pane-src"]:
+                return {"result": {"pane": {"pane_id": "pane-src", "agent": "copilot"}}}
+            return {"result": {"ok": True}}
+
+        def fake_wt(cmd):
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"branch": "feat/wt", "path": "/repo.feat-wt"}),
+                stderr="",
+            )
+
+        answers = iter(["feat/wt"])
+        with self.assertRaises(migrate.MigrationError):
+            migrate.migrate_session(
+                env={"SOURCE_PANE_ID": "pane-src"},
+                run_herdr=fake_herdr,
+                run_wt=fake_wt,
+                git_toplevel_fn=lambda p: p,
+                branch_exists_fn=lambda _p, _b: False,
+                input_fn=lambda _: next(answers),
+                output_stream=io.StringIO(),
+                stop_timeout=1.0,
+                poll_interval=0.5,
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock.monotonic,
+            )
+
+        self.assertFalse(any(c[:2] == ["agent", "send-keys"] for c in calls))
+        self.assertFalse(any(c[:2] == ["agent", "start"] for c in calls))
+        self.assertFalse(any(c[:2] == ["pane", "run"] for c in calls))
+        self.assertFalse(any(c[:2] == ["pane", "close"] for c in calls))
+
+    def test_start_target_agent_uses_subprocess_timeout_larger_than_herdr_timeout(self):
+        source = self._make_source(agent="codex")
+        target = self._make_target()
+        with patch.object(migrate, "run_herdr_json", return_value={"result": {"ok": True}}) as mock_run:
+            migrate.start_target_agent(source, target, timeout=25.0)
+        self.assertGreater(mock_run.call_args.kwargs["timeout"], 25.0)
+        self.assertIn("25000", mock_run.call_args.args[0])
+
+    def test_target_startup_failure_preserves_source_pane_and_prints_recovery_command(self):
+        tricky_path = "/tmp/my repo/wt"
+        tricky_sid = "sid'123"
+
+        expected_recoveries = {
+            "codex": f"cd {shlex.quote(tricky_path)} && codex resume -C {shlex.quote(tricky_path)} {shlex.quote(tricky_sid)}",
+            "agy": f"cd {shlex.quote(tricky_path)} && agy --conversation {shlex.quote(tricky_sid)}",
+            "copilot": f"cd {shlex.quote(tricky_path)} && env COPILOT_DISABLE_RESUME_AUTO_CD=1 copilot --resume={shlex.quote(tricky_sid)}",
+        }
+
+        for agent, expected_recovery in expected_recoveries.items():
+            with self.subTest(agent=agent):
+                clock = FakeClock()
+                calls = []
+                prompts = []
+                snapshot = make_snapshot(
+                    pane_id="pane-src",
+                    workspace_id="ws-src",
+                    agent=agent,
+                    session_id=tricky_sid,
+                    status="idle",
+                    checkout_path="/repo",
+                )
+
+                def fake_herdr(args):
+                    cmd = list(args)
+                    calls.append(cmd)
+                    if cmd == ["api", "snapshot"]:
+                        return {"result": {"snapshot": snapshot}}
+                    if cmd[:2] == ["worktree", "open"]:
+                        return {
+                            "result": {
+                                "already_open": False,
+                                "workspace": {"workspace_id": "ws-wt"},
+                                "tab": {"tab_id": "tab-wt"},
+                                "root_pane": {"pane_id": "pane-wt"},
+                            }
+                        }
+                    if cmd == ["pane", "get", "pane-src"]:
+                        return {"result": {"pane": {"pane_id": "pane-src", "agent": None}}}
+                    if cmd[:2] == ["agent", "start"]:
+                        raise migrate.HerdrCommandError("agent failed to become ready")
+                    if cmd[:2] == ["pane", "run"]:
+                        return {"result": {"ok": True}}
+                    if cmd == ["pane", "get", "pane-wt"]:
+                        return {"result": {"pane": {"pane_id": "pane-wt", "agent": None, "agent_status": None}}}
+                    return {"result": {"ok": True}}
+
+                def fake_wt(cmd):
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=json.dumps({"branch": "feat/wt", "path": tricky_path}),
+                        stderr="",
+                    )
+
+                responses = iter(["feat/wt", ""])
+
+                def fake_input(prompt):
+                    prompts.append(prompt)
+                    return next(responses)
+
+                out = io.StringIO()
+                code = migrate.run_overlay(
+                    env={"SOURCE_PANE_ID": "pane-src"},
+                    run_herdr=fake_herdr,
+                    run_wt=fake_wt,
+                    git_toplevel_fn=lambda p: p,
+                    branch_exists_fn=lambda _p, _b: False,
+                    input_fn=fake_input,
+                    output_stream=out,
+                    start_timeout=1.0,
+                    poll_interval=0.5,
+                    sleep_fn=clock.sleep,
+                    monotonic_fn=clock.monotonic,
+                )
+
+                self.assertEqual(code, 1)
+                self.assertFalse(any(c[:2] == ["pane", "close"] for c in calls))
+                self.assertIn(f"Manual recovery: {expected_recovery}", out.getvalue())
+                self.assertEqual(prompts[-1], "Press Enter to close...")
+
+    def test_workspace_group_close_required_is_non_fatal_without_group_flag(self):
+        self.assertTrue(
+            migrate.is_workspace_group_close_error(
+                migrate.HerdrCommandError("needs group", code="workspace_group_close_required")
+            )
+        )
+        self.assertTrue(
+            migrate.is_workspace_group_close_error(
+                migrate.HerdrCommandError("error: workspace_group_close_required")
+            )
+        )
+        self.assertFalse(
+            migrate.is_workspace_group_close_error(
+                migrate.HerdrCommandError("pane not found", code="pane_not_found")
+            )
+        )
+
+        with self.assertRaises(migrate.HerdrCommandError):
+            migrate.close_source_pane(
+                self._make_source(),
+                self._make_target(),
+                run_herdr=lambda _args: (_ for _ in ()).throw(
+                    migrate.HerdrCommandError("pane missing", code="pane_not_found")
+                ),
+            )
+
+        clock = FakeClock()
+        calls = []
+        prompts = []
+        snapshot = make_snapshot(
+            pane_id="pane-src",
+            workspace_id="ws-src",
+            agent="codex",
+            session_id="sid-grp",
+            status="idle",
+            checkout_path="/repo",
+        )
+
+        def fake_herdr(args):
+            cmd = list(args)
+            calls.append(cmd)
+            if cmd == ["api", "snapshot"]:
+                return {"result": {"snapshot": snapshot}}
+            if cmd[:2] == ["worktree", "open"]:
+                return {
+                    "result": {
+                        "already_open": False,
+                        "workspace": {"workspace_id": "ws-wt"},
+                        "tab": {"tab_id": "tab-wt"},
+                        "root_pane": {"pane_id": "pane-wt"},
+                    }
+                }
+            if cmd == ["pane", "get", "pane-src"]:
+                return {"result": {"pane": {"pane_id": "pane-src", "agent": None}}}
+            if cmd == ["pane", "close", "pane-src"]:
+                raise migrate.HerdrCommandError(
+                    "pass --group to close linked worktrees",
+                    code="workspace_group_close_required",
+                )
+            if cmd == ["agent", "focus", "pane-wt"]:
+                raise migrate.HerdrCommandError("agent focus unavailable")
+            if cmd == ["tab", "focus", "tab-wt"]:
+                return {"result": {"ok": True}}
+            return {"result": {"ok": True}}
+
+        def fake_wt(cmd):
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"branch": "feat/wt", "path": "/repo.feat-wt"}),
+                stderr="",
+            )
+
+        responses = iter(["feat/wt", ""])
+
+        def fake_input(prompt):
+            prompts.append(prompt)
+            return next(responses)
+
+        out = io.StringIO()
+        code = migrate.run_overlay(
+            env={"SOURCE_PANE_ID": "pane-src"},
+            run_herdr=fake_herdr,
+            run_wt=fake_wt,
+            git_toplevel_fn=lambda p: p,
+            branch_exists_fn=lambda _p, _b: False,
+            input_fn=fake_input,
+            output_stream=out,
+            sleep_fn=clock.sleep,
+            monotonic_fn=clock.monotonic,
+        )
+
+        self.assertEqual(code, 0)
+        close_calls = [c for c in calls if c[:2] == ["pane", "close"]]
+        self.assertEqual(close_calls, [["pane", "close", "pane-src"]])
+        self.assertFalse(any("--group" in c for c in calls))
+        self.assertIn(["agent", "focus", "pane-wt"], calls)
+        self.assertIn(["tab", "focus", "tab-wt"], calls)
+        self.assertIn("Warning:", out.getvalue())
+        self.assertIn("linked worktrees", out.getvalue())
+        self.assertEqual(prompts[-1], "Press Enter to close...")
+
+    def test_close_source_pane_handles_worktree_group_confirmation_error_non_fatally(self):
+        source = self._make_source()
+        target = self._make_target()
+        calls = []
+
+        def fake_herdr_worktree_group(args):
+            cmd = list(args)
+            calls.append(cmd)
+            if cmd == ["pane", "close", source.pane_id]:
+                raise migrate.HerdrCommandError(
+                    "closing this pane would close a worktree group",
+                    code="confirmation_required",
+                )
+            if cmd == ["agent", "focus", target.pane_id]:
+                return {"result": {"ok": True}}
+            raise AssertionError(f"Unexpected herdr call: {cmd}")
+
+        outcome = migrate.close_source_pane(source, target, run_herdr=fake_herdr_worktree_group)
+        self.assertEqual(outcome.target, target)
+        self.assertFalse(outcome.source_closed)
+        self.assertIsNotNone(outcome.warning)
+        self.assertIn("linked worktrees", outcome.warning)
+        self.assertEqual(
+            calls,
+            [
+                ["pane", "close", source.pane_id],
+                ["agent", "focus", target.pane_id],
+            ],
+        )
+
+        unrelated_calls = []
+
+        def fake_herdr_other_confirmation(args):
+            cmd = list(args)
+            unrelated_calls.append(cmd)
+            raise migrate.HerdrCommandError(
+                "confirm closing running process",
+                code="confirmation_required",
+            )
+
+        with self.assertRaises(migrate.HerdrCommandError) as ctx:
+            migrate.close_source_pane(source, target, run_herdr=fake_herdr_other_confirmation)
+        self.assertEqual(ctx.exception.code, "confirmation_required")
+        self.assertEqual(unrelated_calls, [["pane", "close", source.pane_id]])
+
+    def test_migrate_accepts_suggested_branch_on_enter_and_preserves_explicit_existing_branch(self):
+        snapshot = make_snapshot(
+            pane_id="pane-src",
+            workspace_id="ws-src",
+            agent="codex",
+            session_id="abc123def",
+            status="idle",
+            checkout_path="/repo",
+            label="Fix login timeout | repo",
+        )
+
+        def run_case(user_input, existing_branches):
+            wt_cmds = []
+            prompts = []
+            clock = FakeClock()
+
+            def fake_herdr(args):
+                cmd = list(args)
+                if cmd == ["api", "snapshot"]:
+                    return {"result": {"snapshot": snapshot}}
+                if cmd[:2] == ["worktree", "open"]:
+                    return {
+                        "result": {
+                            "already_open": False,
+                            "workspace": {"workspace_id": "ws-wt"},
+                            "tab": {"tab_id": "tab-wt"},
+                            "root_pane": {"pane_id": "pane-wt"},
+                        }
+                    }
+                if cmd == ["pane", "get", "pane-src"]:
+                    return {"result": {"pane": {"pane_id": "pane-src", "agent": None}}}
+                return {"result": {"ok": True}}
+
+            def fake_wt(cmd):
+                wt_cmds.append(list(cmd))
+                branch = cmd[cmd.index("--create") + 1]
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=json.dumps({"branch": branch, "path": f"/repo.{branch.replace('/', '-')}"}),
+                    stderr="",
+                )
+
+            def fake_input(prompt):
+                prompts.append(prompt)
+                return user_input
+
+            outcome = migrate.migrate_session(
+                env={"SOURCE_PANE_ID": "pane-src"},
+                run_herdr=fake_herdr,
+                run_wt=fake_wt,
+                git_toplevel_fn=lambda p: p,
+                branch_exists_fn=lambda _p, b: b in existing_branches,
+                input_fn=fake_input,
+                output_stream=io.StringIO(),
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock.monotonic,
+            )
+            return outcome, prompts, wt_cmds
+
+        outcome_default, prompts_default, wt_cmds_default = run_case("", set())
+        self.assertEqual(outcome_default.target.branch, "fix/login-timeout")
+        self.assertEqual(
+            prompts_default,
+            ["Branch name [fix/login-timeout] (Enter to accept, Ctrl+C to cancel): "],
+        )
+        self.assertEqual(
+            wt_cmds_default,
+            [["wt", "-C", "/repo", "switch", "--create", "fix/login-timeout", "--no-cd", "--format", "json"]],
+        )
+
+        outcome_explicit, prompts_explicit, wt_cmds_explicit = run_case(
+            "existing/branch",
+            {"existing/branch", "fix/login-timeout"},
+        )
+        self.assertEqual(outcome_explicit.target.branch, "existing/branch")
+        self.assertEqual(
+            prompts_explicit,
+            ["Branch name [fix/login-timeout-abc123] (Enter to accept, Ctrl+C to cancel): "],
+        )
+        self.assertEqual(
+            wt_cmds_explicit,
+            [["wt", "-C", "/repo", "switch", "--create", "existing/branch", "--no-cd", "--format", "json"]],
+        )
+
+    def test_run_overlay_cancellation_exits_cleanly_without_waiting(self):
+        snapshot = make_snapshot(
+            pane_id="pane-src",
+            workspace_id="ws-src",
+            agent="codex",
+            session_id="sid-1",
+            status="idle",
+            checkout_path="/repo",
+            label="Fix crash",
+        )
+        for exc_type in (KeyboardInterrupt, EOFError):
+            with self.subTest(exc_type=exc_type.__name__):
+                prompts = []
+                calls = []
+
+                def fake_herdr(args):
+                    cmd = list(args)
+                    calls.append(cmd)
+                    if cmd == ["api", "snapshot"]:
+                        return {"result": {"snapshot": snapshot}}
+                    raise AssertionError(f"Unexpected herdr call after cancel: {cmd}")
+
+                def fake_input(prompt):
+                    prompts.append(prompt)
+                    raise exc_type()
+
+                with patch.object(migrate, "create_clean_worktree") as wt_mock:
+                    rc = migrate.run_overlay(
+                        env={"SOURCE_PANE_ID": "pane-src"},
+                        run_herdr=fake_herdr,
+                        git_toplevel_fn=lambda p: p,
+                        branch_exists_fn=lambda _p, _b: False,
+                        input_fn=fake_input,
+                        output_stream=io.StringIO(),
+                    )
+
+                self.assertEqual(rc, 0)
+                wt_mock.assert_not_called()
+                self.assertEqual(
+                    prompts,
+                    ["Branch name [fix/crash] (Enter to accept, Ctrl+C to cancel): "],
+                )
+                self.assertEqual(calls, [["api", "snapshot"]])
 
 if __name__ == "__main__":
     unittest.main()
