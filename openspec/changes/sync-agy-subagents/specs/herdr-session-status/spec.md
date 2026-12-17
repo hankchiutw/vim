@@ -12,6 +12,11 @@ Each Space SHALL show one activity row with icons for Codex, Copilot and agy in 
 - **WHEN** the local icon font and Kitty symbol map are active
 - **THEN** Codex, GitHub Copilot and Antigravity use two-cell color glyphs, Copilot has a mint-to-blue gradient, and session digits have a different foreground from the agy subagent count
 
+#### Scenario: Expanded agy steps
+- **WHEN** an active agy step spinner appears above an expanded checklist and four status lines
+- **THEN** Herdr reports working and the Space shows 🌓 even when the spinner is above the last 12 nonempty lines
+- **AND** a permission prompt still takes priority and a plain step count without a spinner does not indicate work
+
 #### Scenario: Idle agy session
 - **WHEN** an idle agy session has no running subagents
 - **THEN** its Space shows the Antigravity icon with 🌑 and hides the subagent count

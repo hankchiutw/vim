@@ -10,6 +10,8 @@ Kitty 0.50 on macOS renders color layers for emoji. Build Herdr Color Icons from
 
 ## Risks
 
+Herdr 0.9.5 checks the last 12 nonempty lines for a spinner. With six steps, three prompt lines and four status lines, the spinner is 14 lines from the bottom. Use a local agy detection manifest to recognize the step spinner and checklist above the prompt. Keep the ordinary spinner window, blocker priority and independent subagent count. The override shadows remote agy updates, so remove it once upstream handles this layout.
+
 The three zodiac symbols change appearance throughout this Kitty configuration. Other clients without the mapping display the zodiac signs. Keep the original font intact and document the mapping.
 
 agy may exit without a final callback. Give reports a fifteen-minute expiry, refreshed on callbacks, so an abandoned workspace eventually clears. A completely silent session can also expire until its next callback.

@@ -6,6 +6,8 @@ An interactive agy prompt can be idle while its subagents keep working. Show tha
 
 Wrap the local agy status line command and sum running subagents across reporting panes in each workspace.
 
+Keep foreground agy steps visible as working when an expanded checklist pushes the spinner above Herdr's usual detection window.
+
 Show Codex, GitHub Copilot and agy session states with two-cell color icons in Kitty on one line per Space, including linked worktrees. Append the agy subagent count in a separate color on the same line.
 
 ## Capabilities

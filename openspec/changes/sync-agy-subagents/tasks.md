@@ -26,6 +26,10 @@
 - [x] 5.3 Install the two-cell Devicon GitHub Copilot gradient, verify the Kitty rendering, nested counts and live sessions.
 - [x] 5.4 Use 🌑 for idle, 🌓 for working and 🌕 for done. Verify the nested row and active sessions.
 
+## 6. Expanded agy steps
+
+- [ ] 6.1 Install a local agy detection rule and replay working, idle and blocked screens through Herdr. Check safe installation and the active configuration.
+
 ## Verification
 
 - All five sidebar tests passed. Kitty rendered each moon in two cells. A nested Herdr row showed 🌓2, ✋ and 🌑 with +12 on one line and changed to 🌕 on completion. The live rows matched all 52 sessions in 23 Spaces.
