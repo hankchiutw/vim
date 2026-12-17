@@ -102,6 +102,14 @@ Existing skill files are preserved on reruns.
 Existing custom config blocks setup; back up or move first, then rerun.
 Reload with `herdr server reload-config`. UI edits may change repo-backed config through symlink.
 
+Setup also links [agy detection](herdr_config/agent-detection/agy.toml) to
+`$XDG_CONFIG_HOME/herdr/agent-detection/agy.toml` (default `~/.config/herdr/agent-detection/agy.toml`).
+Run `herdr server reload-agent-manifests` on an existing server. This override
+recognizes the spinner above an expanded step list when a multiline status line
+pushes it beyond Herdr's last 12 nonempty lines. It replaces remote agy rules.
+Once upstream supports this layout, unlink the override and reload the manifests
+to use the remote rules again.
+
 Press `Alt+\` to open a zoomed shell in the current tab.
 Press `Alt+m`, then `z`, to see the new pane to the right of the original.
 For a right split without zoom, press `Alt+m`, then `v`.

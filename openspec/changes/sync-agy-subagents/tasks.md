@@ -28,9 +28,11 @@
 
 ## 6. Expanded agy steps
 
-- [ ] 6.1 Install a local agy detection rule and replay working, idle and blocked screens through Herdr. Check safe installation and the active configuration.
+- [x] 6.1 Install a local agy detection rule and replay working, idle and blocked screens through Herdr. Check safe installation and the active configuration.
 
 ## Verification
+
+- 6.1 — In agy 1.5.32 the live `5/6 steps` spinner was 14 nonempty lines from the bottom. Herdr 0.9.5 fell back to idle. Both `1/5` and `2/5` failed before the change. After loading the override, file replays of all three layouts matched `step_list_working` and rendered ♒🌓. Removing the list restored ♒🌑. Permission prompts still reported blocked. All 30 session and wrapper tests passed. Installer checks passed for reruns and conflicts. The running server loaded the local rule without warnings via `herdr server reload-agent-manifests`.
 
 - All five sidebar tests passed. Kitty rendered each moon in two cells. A nested Herdr row showed 🌓2, ✋ and 🌑 with +12 on one line and changed to 🌕 on completion. The live rows matched all 52 sessions in 23 Spaces.
 - Kitty loaded Herdr Color Icons and rendered all three brands in two cells each. Both normal and compact test images matched the selected preview byte for byte. The Copilot glyph retained 20 distinct colors from #93F5EC to #9BC8EE. The builder rejected a mismatched SVG. All five sidebar tests passed. At 30 columns, an isolated linked worktree showed all three icons and the repeated Codex count while the suffix changed from `+12` to `+3`, `+1` and hidden. Herdr applied the config without diagnostics. All 52 sessions matched across 23 Spaces, including nine Copilot sessions.

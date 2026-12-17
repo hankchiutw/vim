@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -18,6 +19,32 @@ sys.path.pop(0)
 
 
 class SessionStatusTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("herdr"), "requires Herdr agent explain")
+    def test_expanded_agy_steps_above_four_status_lines(self):
+        footer = "─────\n>\n─────\nGemini | project\nQuota\nTokens\nSandbox\n"
+        steps = "  ⎿  ✓ First\n     ● Next\n" + "     ○ Pending\n" * 3
+        active = "⣽  1/5 steps · Editing files...\n" + steps + footer
+        cases = [
+            (active, "working"),
+            (active.replace("1/5", "2/5"), "working"),
+            (active.replace("⣽", ""), "idle"),
+            (active.replace("⣽  1/5 steps", "⣽  Earlier output"), "idle"),
+            (active + "↑/↓ Navigate · tab Amend\nesc to cancel\n", "blocked"),
+            ("⣽  Thinking...\n" + footer, "working"),
+        ]
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(__file__).resolve().parents[1] / "herdr_config"
+            (Path(home) / "herdr").symlink_to(config)
+            screen = Path(home) / "screen.txt"
+            for text, expected in cases:
+                with self.subTest(text=text):
+                    screen.write_text(text)
+                    result = subprocess.check_output(
+                        ["herdr", "agent", "explain", "--agent", "agy", "--file", screen, "--json"],
+                        env=dict(os.environ, XDG_CONFIG_HOME=home, XDG_STATE_HOME=home),
+                    )
+                    self.assertEqual(json.loads(result)["state"], expected)
+
     @mock.patch("subprocess.run")
     def test_only_changed_icons_are_reported_to_their_panes(self, run):
         report_icons("herdr", [

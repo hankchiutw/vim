@@ -3,6 +3,7 @@
 set -eu
 . "$(dirname "$0")/install_common.sh"
 herdr_config=${HERDR_CONFIG_PATH:-"$config_home/herdr/config.toml"}
+agy_detection="$config_home/herdr/agent-detection/agy.toml"
 worktrunk_config=${WORKTRUNK_CONFIG_PATH:-"$config_home/worktrunk/config.toml"}
 
 for name in .gitconfig .tigrc .tmux.conf; do
@@ -11,6 +12,7 @@ done
 check_link "$repo/config.fish" "$config_home/fish/config.fish"
 check_link "$repo/kitty.conf" "$config_home/kitty/kitty.conf"
 check_link "$repo/herdr_config/config.toml" "$herdr_config"
+check_link "$repo/herdr_config/agent-detection/agy.toml" "$agy_detection"
 check_link "$repo/worktrunk_config/config.toml" "$worktrunk_config"
 
 as_root() {
@@ -189,9 +191,11 @@ done
 link_file "$repo/config.fish" "$config_home/fish/config.fish"
 link_file "$repo/kitty.conf" "$config_home/kitty/kitty.conf"
 link_file "$repo/herdr_config/config.toml" "$herdr_config"
+link_file "$repo/herdr_config/agent-detection/agy.toml" "$agy_detection"
 link_file "$repo/worktrunk_config/config.toml" "$worktrunk_config"
 
 nvim --headless '+Lazy! sync' +qa
 printf 'Setup complete. Add $HOME/.local/bin to PATH, then run :checkhealth in Neovim.\n'
 printf 'Start Auto Title in an existing Herdr server with: herdr plugin action invoke herdr.auto-title.restart\n'
 printf 'Reload linked Herdr config with: herdr server reload-config\n'
+printf 'Reload agy detection with: herdr server reload-agent-manifests\n'

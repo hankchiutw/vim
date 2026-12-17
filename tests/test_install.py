@@ -199,6 +199,8 @@ class SetupTest(unittest.TestCase):
                                  REPO / "kitty.conf")
                 self.assertEqual((Path(home) / ".config/herdr/config.toml").resolve(),
                                  REPO / "herdr_config/config.toml")
+                self.assertEqual((Path(home) / ".config/herdr/agent-detection/agy.toml").resolve(),
+                                 REPO / "herdr_config/agent-detection/agy.toml")
                 config = Path(home) / ".config/worktrunk/config.toml"
                 self.assertEqual(config.resolve(), REPO / "worktrunk_config/config.toml")
                 self.assertEqual(config.read_text(),
@@ -223,14 +225,15 @@ class SetupTest(unittest.TestCase):
             self.assertEqual(config.read_text(), "my terminal")
 
     def test_custom_herdr_config_blocks_install_and_stays_intact(self):
-        with tempfile.TemporaryDirectory() as home:
-            config = Path(home) / ".config/herdr/config.toml"
-            config.parent.mkdir(parents=True)
-            config.write_text("my Herdr")
-            result, log = self.run_setup(home)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(log, "")
-            self.assertEqual(config.read_text(), "my Herdr")
+        for name in ("config.toml", "agent-detection/agy.toml"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as home:
+                config = Path(home) / ".config/herdr" / name
+                config.parent.mkdir(parents=True)
+                config.write_text("my Herdr")
+                result, log = self.run_setup(home)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log, "")
+                self.assertEqual(config.read_text(), "my Herdr")
 
     def test_worktrunk_config_override_is_linked_on_reruns(self):
         with tempfile.TemporaryDirectory() as home:
