@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -183,15 +184,18 @@ def lookup(checkout_map):
     return {key: query_project(*key, branches) for key, branches in projects.items()}
 
 
-def mr_label(checkout, results):
+def select_mr(checkout, results):
     eligible = [
         mr for mr in results
         if mr.project == checkout.project and mr.branch == checkout.branch
         and (mr.state == "opened" or (mr.state == "merged" and mr.head == checkout.head))
     ]
-    if not eligible:
+    return max(eligible, key=lambda mr: (mr.state == "opened", mr.updated, mr.iid), default=None)
+
+
+def mr_label(mr):
+    if mr is None:
         return ""
-    mr = max(eligible, key=lambda mr: (mr.state == "opened", mr.updated, mr.iid))
     if mr.state == "merged":
         status = "🟣 Merged"
     elif mr.draft or mr.merge_status == "DRAFT_STATUS":
@@ -235,6 +239,7 @@ class Worker:
         self.identity = identity
         self.hosts = set()
         self.previous = {}
+        self.attempted = defaultdict(set)
 
     def herdr(self, *args):
         response = command([self.binary, *args], timeout=4)
@@ -251,7 +256,30 @@ class Worker:
             return False
 
     def snapshot(self):
-        return json.loads(self.herdr("api", "snapshot"))["result"]["snapshot"]
+        snapshot = json.loads(self.herdr("api", "snapshot"))["result"]["snapshot"]
+        live = {workspace["workspace_id"] for workspace in snapshot["workspaces"]}
+        for key in self.attempted.keys() - live:
+            del self.attempted[key]
+        return snapshot
+
+    def notify_organizer(self, key, checkout, mr):
+        identity = (checkout.host, checkout.project, mr.iid)
+        if identity in self.attempted[key] or socket_identity(self.socket_path) != self.identity:
+            return
+        # A lost reply may follow a successful move.
+        self.attempted[key].add(identity)
+        method = "plugin.action.invoke"
+        message = {"id": method, "method": method, "params": {
+            "plugin_id": "herdr-workspace-organizer", "action_id": "merged-worktree-last",
+            "context": {"workspace_id": key}}}
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(1)
+                sock.connect(self.socket_path)
+                sock.sendall(json.dumps(message).encode() + b"\n")
+                sock.recv(4096)
+        except OSError:
+            pass
 
     def report(self, workspace_id, value):
         if not self.active():
@@ -283,15 +311,18 @@ class Worker:
             key = workspace["workspace_id"]
             checkout = current[key]
             if checkout is None or checkout != initial.get(key):
-                value = ""
+                mr = None
             else:
                 found = results[checkout.host, checkout.project]
                 if found is None:
                     continue
-                value = mr_label(checkout, found)
+                mr = select_mr(checkout, found)
+            value = mr_label(mr)
             if value or has_mr_metadata(workspace):
                 if not self.report(key, value):
                     return
+                if mr and mr.state == "merged" and (workspace.get("worktree") or {}).get("is_linked_worktree") is True:
+                    self.notify_organizer(key, checkout, mr)
         self.previous = current
 
     def run(self):

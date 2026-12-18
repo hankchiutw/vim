@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -126,7 +127,7 @@ class LookupTest(unittest.TestCase):
 
 class LabelTest(unittest.TestCase):
     def label(self, *nodes, checkout=CHECKOUT):
-        return mr.mr_label(checkout, [mr.parse_mr(value) for value in nodes])
+        return mr.mr_label(mr.select_mr(checkout, [mr.parse_mr(value) for value in nodes]))
 
     def test_source_project_branch_and_open_priority_then_updated_and_iid(self):
         self.assertEqual(self.label(
@@ -167,6 +168,7 @@ class FakeCLI:
     def __init__(self):
         self.workspace = {"workspace_id": "w1", "worktree": {"checkout_path": "/repo"},
                           "tokens": {"agent_sessions": "♓🌓2", "agy_subagents": "+3"}}
+        self.workspaces = [self.workspace]
         self.branch = "fix/auth"
         self.head = "abc"
         self.enabled = True
@@ -200,14 +202,15 @@ class FakeCLI:
             plugins = [{"plugin_id": mr.PLUGIN, "enabled": self.enabled}] if self.linked else []
             return result({"result": {"plugins": plugins}})
         if args[1:3] == ["api", "snapshot"]:
-            return result({"result": {"snapshot": {"workspaces": [self.workspace]}}})
+            return result({"result": {"snapshot": {"workspaces": self.workspaces}}})
         if args[1:3] == ["workspace", "report-metadata"]:
+            workspace = next(w for w in self.workspaces if w["workspace_id"] == args[3])
             for index, arg in enumerate(args):
                 if arg == "--token":
                     key, value = args[index + 1].split("=", 1)
-                    self.workspace["tokens"][key] = value
+                    workspace["tokens"][key] = value
                 elif arg == "--clear-token":
-                    self.workspace["tokens"].pop(args[index + 1], None)
+                    workspace["tokens"].pop(args[index + 1], None)
             return result({})
         raise AssertionError(args)
 
@@ -230,6 +233,62 @@ class WorkerTest(unittest.TestCase):
         cli = patch.object(mr, "command", side_effect=self.cli)
         cli.start()
         self.addCleanup(cli.stop)
+
+    def test_first_linked_merge_targets_reported_workspace_and_error_does_not_retry(self):
+        target = {"workspace_id": "w2", "tokens": {},
+                  "worktree": {"checkout_path": "/linked", "is_linked_worktree": True}}
+        self.cli.workspaces.insert(0, target)
+        self.cli.response = page([node(state="merged")])
+        self.sock.listen()
+        self.sock.settimeout(2)
+        with ThreadPoolExecutor(1) as pool:
+            refresh = pool.submit(self.worker.refresh)
+            with self.sock.accept()[0] as client:
+                client.settimeout(2)
+                with client.makefile("rb") as stream:
+                    message = json.loads(stream.readline())
+                self.assertEqual(target["tokens"]["gitlab_mr"], "!421 🟣 Merged")
+                self.assertIn("gitlab_mr_expires_at_ms", target["tokens"])
+                self.assertEqual(message["method"], "plugin.action.invoke")
+                self.assertEqual(message["params"], {
+                    "plugin_id": "herdr-workspace-organizer", "action_id": "merged-worktree-last",
+                    "context": {"workspace_id": "w2"}})
+                client.sendall(b'{"error":"unavailable"}\n')
+            refresh.result()
+        self.assertEqual(self.cli.workspace["tokens"]["gitlab_mr"], "!421 🟣 Merged")
+        target["tokens"].clear()
+        self.worker.refresh()
+        self.assertEqual(len(self.cli.reports), 4)
+        self.sock.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            self.sock.accept()
+
+    def test_unavailable_socket_deduplicates_per_workspace_and_mr_until_closed(self):
+        self.cli.workspace["worktree"]["is_linked_worktree"] = True
+        with patch.object(mr.socket, "socket", side_effect=OSError) as connect:
+            for iid in ("421", "422", "421"):
+                self.cli.response = page([node(state="merged", iid=iid)])
+                self.worker.refresh()
+            self.assertEqual(connect.call_count, 2)
+            self.cli.workspaces.clear()
+            self.worker.refresh()
+            self.cli.workspaces.append(self.cli.workspace)
+            self.worker.refresh()
+            self.assertEqual(connect.call_count, 3)
+        self.assertEqual(len(self.cli.reports), 4)
+
+    def test_only_successful_linked_merged_publication_triggers_action(self):
+        self.cli.workspace["worktree"]["is_linked_worktree"] = True
+        merged = node(state="merged")
+        with patch.object(self.worker, "notify_organizer") as notify:
+            self.cli.response = page([merged, node(iid="422")])
+            self.worker.refresh()
+            self.cli.response = page([merged])
+            with patch.object(self.worker, "report", return_value=False):
+                self.worker.refresh()
+            self.cli.in_flight = lambda: setattr(self.cli, "head", "new-head")
+            self.worker.refresh()
+            notify.assert_not_called()
 
     def test_unchanged_results_renew_lease_and_keep_agent_tokens(self):
         with patch.object(mr.time, "time_ns", side_effect=[1000000000, 61000000000]):
