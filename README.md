@@ -110,6 +110,9 @@ pushes it beyond Herdr's last 12 nonempty lines. It replaces remote agy rules.
 Once upstream supports this layout, unlink the override and reload the manifests
 to use the remote rules again.
 
+Press `Alt+/` or `Alt+m` then `c` to open a focused tab immediately to the right.
+The shortcut runs [new_tab.py](herdr_config/new_tab.py) beside the linked config with Python 3.
+
 Press `Alt+\` to open a zoomed shell in the current tab.
 Press `Alt+m`, then `z`, to see the new pane to the right of the original.
 For a right split without zoom, press `Alt+m`, then `v`.

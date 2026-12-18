@@ -38,3 +38,27 @@ herdr() {
                 if status == 0 and reply == created:
                     calls.append("pane zoom w1:p9 --on")
                 self.assertEqual(result.stderr.splitlines(), calls)
+
+
+class TabShortcutTest(unittest.TestCase):
+    def test_move_only_created_tab_by_list_position(self):
+        from unittest.mock import call, patch
+        from herdr_config.new_tab import new_tab
+
+        for ids, index in [
+            (["t5", "t8", "t2", "t9"], 2),
+            (["t5", "t8", "t9"], None),
+            (["t5", "t2", "t9"], None),
+        ]:
+            with self.subTest(ids=ids), patch("herdr_config.new_tab.request") as request:
+                request.side_effect = [
+                    {"tab": {"tab_id": "t9"}},
+                    {"tabs": [{"tab_id": tid} for tid in ids]},
+                    {},
+                ]
+                new_tab("w1", "t8")
+                calls = [call("tab.create", workspace_id="w1", focus=True),
+                         call("tab.list", workspace_id="w1")]
+                if index is not None:
+                    calls.append(call("tab.move", tab_id="t9", insert_index=index))
+                self.assertEqual(request.call_args_list, calls)
