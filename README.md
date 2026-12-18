@@ -117,12 +117,18 @@ Press `Alt+\` to open a zoomed shell in the current tab.
 Press `Alt+m`, then `z`, to see the new pane to the right of the original.
 For a right split without zoom, press `Alt+m`, then `v`.
 
+Setup links `session-status` and `session-to-worktree` from this checkout.
+They require Herdr 0.9.5+ and Python 3.9+. Reruns preserve disabled links
+and stop if either plugin points elsewhere. GitLab polling stays opt-in.
+For `prefix+o`, install [Workspace Organizer](https://github.com/hankchiutw/herdr-workspace-organizer)
+separately with Node.js 20+ and pnpm.
+
 Setup installs [Auto Title](https://github.com/kryptamine/herdr-auto-title) for automatic tab/pane names,
 and [Herdr Worktrunk](https://github.com/devashish2203/herdr-worktrunk) for worktree actions.
 Missing Go and jq installed through system package manager; existing binaries preserved.
 Auto Title needs Herdr 0.8.2+ and Go 1.24+; Go 1.21+ can download newer toolchains automatically.
 Older system Go packages need an [upgrade](https://go.dev/doc/install) if the plugin build fails.
-Reruns reinstall plugins from upstream, preserving plugin settings. Run setup on each machine hosting Herdr panes.
+Reruns reinstall Auto Title and Worktrunk from upstream, preserving plugin settings. Run setup on each machine hosting Herdr panes.
 Start Auto Title in an already-running server:
 
 ```sh
@@ -283,10 +289,12 @@ For directory switching from your interactive shell, run `wt config shell instal
 This plugin moves an active `codex`, `copilot`, or `agy` session into a new clean Worktrunk worktree Space.
 It requires Herdr 0.9.5+, the Worktrunk CLI `wt`, Python 3.9+, and the built-in Herdr integrations for `codex`, `copilot`, and `antigravity-cli`.
 
-Run these commands from this checkout to link the plugin, enable `agy` session tracking, and reload Herdr.
+Skip the first command if setup already linked the plugin. Install the integration for each agent you use.
 
 ```sh
 herdr plugin link "$PWD/herdr_config/session-to-worktree"
+herdr integration install codex
+herdr integration install copilot
 herdr integration install antigravity-cli
 herdr server reload-config
 ```

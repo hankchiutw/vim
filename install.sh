@@ -181,6 +181,18 @@ if ! command -v yazi >/dev/null 2>&1 && { ! install_package yazi || ! command -v
     install -m 755 "$yazi_stage/yazi-$yazi_target/yazi" "$yazi_stage/yazi-$yazi_target/ya" "$HOME/.local/bin/"
   ) || exit $?
 fi
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else "Herdr plugins require Python 3.9+")'
+for plugin in session-status session-to-worktree; do
+  # Relinking would re-enable a deliberately disabled plugin.
+  registration=$(herdr plugin list --plugin "$plugin" --json)
+  root=$(printf '%s\n' "$registration" | jq -r '.result.plugins[].plugin_root')
+  if [ -z "$root" ]; then
+    herdr plugin link "$repo/herdr_config/$plugin"
+  elif [ ! "$root" -ef "$repo/herdr_config/$plugin" ]; then
+    printf 'Conflict: %s already registered at %s.\n' "$plugin" "$root" >&2
+    exit 1
+  fi
+done
 herdr plugin install --yes kryptamine/herdr-auto-title
 herdr plugin install --yes devashish2203/herdr-worktrunk
 

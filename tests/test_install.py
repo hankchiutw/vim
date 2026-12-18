@@ -99,6 +99,7 @@ class SetupTest(unittest.TestCase):
                 'for arg do tool="$arg"; done; cp "$HOME/bin/curl" "$HOME/bin/$tool";; '
                 '*" docker.io"|*" docker-cli"|*" docker"|*" docker-desktop") '
                 'cp "$HOME/bin/curl" "$HOME/bin/docker";; '
+                '*" jq") cp "$HOME/bin/curl" "$HOME/bin/jq";; '
                 '*" go"|*" golang"|*" golang-go") cp "$HOME/bin/curl" "$HOME/bin/go";; '
                 '*" uv") [ "$AUDIT_PACKAGES" = yes ] || exit 1; '
                 'cp "$HOME/bin/curl" "$HOME/bin/uv"; chmod +x "$HOME/bin/uv";; '
@@ -113,9 +114,13 @@ class SetupTest(unittest.TestCase):
                 'read -r target < "$2"; target="${target%.zip}"; '
                 'mkdir -p "$4/$target"; '
                 'cp "$HOME/bin/curl" "$4/$target/yazi"; cp "$HOME/bin/curl" "$4/$target/ya";;\n'
+                'jq) read -r root; echo "$root";;\n'
                 'herdr) if [ "$1" = --skill ]; then '
                 '[ "$AUDIT_FAILURE" != herdr-skill ] || exit 1; '
                 'printf "%s\\n" "Herdr skill"; '
+                'elif [ "$2" = list ]; then '
+                'if [ -f "$HOME/$4" ]; then read -r root < "$HOME/$4"; echo "$root"; fi; '
+                'elif [ "$2" = link ]; then echo "$3" > "$HOME/${3##*/}"; '
                 'else [ "$AUDIT_FAILURE" != "$2:$4" ]; fi;;\n'
                 'curl) [ "$AUDIT_FAILURE" != curl ] || exit 1; '
                 'if [ "$2" = https://astral.sh/uv/install.sh ]; then '
@@ -178,6 +183,9 @@ class SetupTest(unittest.TestCase):
                 self.assertEqual(log.count("https://fnm.vercel.app/install"), 1)
                 self.assertEqual(log.count("https://herdr.dev/install.sh"), 1)
                 self.assertEqual(log.count("worktrunk-installer.sh"), 1)
+                for plugin in ("session-status", "session-to-worktree"):
+                    self.assertEqual(log.count(f"herdr plugin link {REPO}/herdr_config/{plugin}\n"), 1)
+                self.assertNotIn("herdr_config/gitlab-mr-status", log)
                 for plugin in ("kryptamine/herdr-auto-title", "devashish2203/herdr-worktrunk"):
                     self.assertEqual(log.count(f"herdr plugin install --yes {plugin}\n"), 2)
                 self.assertTrue(os.access(Path(home) / ".local/bin/herdr", os.X_OK))
@@ -223,6 +231,15 @@ class SetupTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(log, "")
             self.assertEqual(config.read_text(), "my terminal")
+
+    def test_existing_herdr_plugin_from_another_checkout_blocks_setup(self):
+        with tempfile.TemporaryDirectory() as home:
+            registration = Path(home) / "session-status"
+            registration.write_text("/other/session-status\n")
+            result, log = self.run_setup(home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("session-status already registered", result.stderr)
+            self.assertNotIn("herdr plugin link", log)
 
     def test_custom_herdr_config_blocks_install_and_stays_intact(self):
         for name in ("config.toml", "agent-detection/agy.toml"):
