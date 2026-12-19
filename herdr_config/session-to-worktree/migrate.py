@@ -104,6 +104,7 @@ def _codex_start_command(target: WorktreeTarget, session_id: str, timeout_ms: in
         "--timeout",
         str(timeout_ms),
         "--",
+        "--no-daemon",
         "resume",
         "-C",
         target.path,
@@ -141,7 +142,7 @@ def _agy_start_command(target: WorktreeTarget, session_id: str, timeout_ms: int)
 def _codex_recovery_command(wt_path: str, session_id: str) -> str:
     q_path = shlex.quote(wt_path)
     q_sid = shlex.quote(session_id)
-    return f"cd {q_path} && codex resume -C {q_path} {q_sid}"
+    return f"cd {q_path} && codex --no-daemon resume -C {q_path} {q_sid}"
 
 
 def _copilot_recovery_command(wt_path: str, session_id: str) -> str:
@@ -164,7 +165,9 @@ AGENTS: dict[str, AgentSpec] = {
         start_mode="agent_start",
         missing_session_hint=(
             "Herdr did not report a Codex session ID. "
-            "Run `herdr integration install codex` and restart codex."
+            "If missing, run `herdr integration install codex`. Review herdr-agent-state.sh in Codex /hooks. "
+            "Exit Codex, run `codex --no-daemon resume`, select this session, "
+            "send a message and wait for it to finish."
         ),
         resume_command_builder=_codex_start_command,
         recovery_command_builder=_codex_recovery_command,

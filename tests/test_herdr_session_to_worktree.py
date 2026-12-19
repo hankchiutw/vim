@@ -213,6 +213,9 @@ class SourceSessionResolutionTest(unittest.TestCase):
                 )
                 with self.assertRaises(migrate.MigrationError) as ctx:
                     migrate.resolve_source_session(snapshot, "pane-1")
+                if agent == "codex":
+                    self.assertIn("/hooks", ctx.exception.message)
+                    self.assertIn("codex --no-daemon resume", ctx.exception.message)
                 if agent == "agy":
                     self.assertIn("herdr integration install antigravity-cli", ctx.exception.message)
 
@@ -897,7 +900,7 @@ class AgentHandoffAndCloseTest(unittest.TestCase):
 
         self.assertEqual(
             migrate.format_recovery_command("codex", tricky_path, tricky_sid),
-            f"cd {q_path} && codex resume -C {q_path} {q_sid}",
+            f"cd {q_path} && codex --no-daemon resume -C {q_path} {q_sid}",
         )
         self.assertEqual(
             migrate.format_recovery_command("copilot", tricky_path, tricky_sid),
@@ -1021,6 +1024,7 @@ class AgentHandoffAndCloseTest(unittest.TestCase):
                             "--timeout",
                             "30000",
                             "--",
+                            "--no-daemon",
                             "resume",
                             "-C",
                             tricky_path,
@@ -1392,7 +1396,7 @@ class AgentHandoffAndCloseTest(unittest.TestCase):
         tricky_sid = "sid'123"
 
         expected_recoveries = {
-            "codex": f"cd {shlex.quote(tricky_path)} && codex resume -C {shlex.quote(tricky_path)} {shlex.quote(tricky_sid)}",
+            "codex": f"cd {shlex.quote(tricky_path)} && codex --no-daemon resume -C {shlex.quote(tricky_path)} {shlex.quote(tricky_sid)}",
             "agy": f"cd {shlex.quote(tricky_path)} && agy --conversation {shlex.quote(tricky_sid)}",
             "copilot": f"cd {shlex.quote(tricky_path)} && env COPILOT_DISABLE_RESUME_AUTO_CD=1 copilot --resume={shlex.quote(tricky_sid)}",
         }

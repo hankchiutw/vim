@@ -299,6 +299,12 @@ herdr integration install antigravity-cli
 herdr server reload-config
 ```
 
+In Herdr, start Codex with `codex --no-daemon` so the session hook uses the current pane's ID.
+The shared Codex server can inherit another pane's `HERDR_PANE_ID`.
+If the integration is current but the ID is missing, check `/hooks` in Codex and review the `SessionStart` command for `herdr-agent-state.sh`.
+Use `/exit`, run `codex --no-daemon resume`, and select the same conversation.
+Send a message and wait for the turn to finish before moving it.
+
 After you install `antigravity-cli`, restart existing `agy` sessions so Herdr receives `agent_session` IDs.
 
 To move a session, focus an `idle` or `done` `codex`, `copilot`, or `agy` pane in a Git repository.
