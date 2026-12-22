@@ -117,6 +117,9 @@ Press `Alt+\` to open a zoomed shell in the current tab.
 Press `Alt+m`, then `z`, to see the new pane to the right of the original.
 For a right split without zoom, press `Alt+m`, then `v`.
 
+Press `Alt+n` for the next agent and `Alt+p` for the previous agent.
+For tabs, use `Alt+l` and `Alt+h`, or press `Alt+m` then `n` or `p`.
+
 Setup links `session-status` and `session-to-worktree` from this checkout.
 They require Herdr 0.9.5+ and Python 3.9+. Reruns preserve disabled links
 and stop if either plugin points elsewhere. GitLab polling stays opt-in.
