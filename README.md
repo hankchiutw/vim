@@ -147,8 +147,14 @@ as Spaces for Codex (♓), GitHub Copilot (♑), and Antigravity (♒).
 Each icon sits beside the state symbol. The workspace appears in regular
 weight, followed by a brighter pane title so agents sharing a tab remain
 distinct. Auto Title supplies these titles. You can also rename a pane with
-`Alt+m` then `Shift+p`. A custom agent name appears on the next line unless
-it exactly matches the tool ID. Other tools keep their text labels.
+`Alt+m` then `Shift+p`. Agents waiting for input show `待回覆` on a second
+line. The plugin preserves existing blocked labels. Custom agent names
+share that line unless they exactly match the tool ID. Herdr hides the line
+when it is empty. Other tools keep their text labels.
+
+Drag the horizontal divider above Agents to adjust how many entries fit.
+Herdr saves the split per client. On a 46-row terminal, placing the divider
+on row 32 leaves room for 12 single-line agents.
 
 Follow the [session-status setup](#shared-space-status) below. On upgrade,
 run `python3 herdr_config/session-status/sessions.py` from this checkout
@@ -169,8 +175,9 @@ Python 3.9+ on macOS or Linux.
 
 On a running server, run these commands from this checkout. Skip the link if
 the plugin is already linked here. The Python command refreshes the session
-and pane icon tokens. The action starts one subscriber per server. Both run
-automatically on subsequent server starts. The subscriber reads a fresh snapshot
+and pane icon tokens along with the blocked labels. The action starts one
+subscriber per server. Both run automatically on subsequent server starts.
+The subscriber reads a fresh snapshot
 on metadata changes and at least every 15 seconds, since a compact session
 token can hide a state change.
 

@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "herdr_config/session-status"))
 import display
 import subscriber
-from sessions import changes, report_icons
+from sessions import changes, report_agent_metadata
 sys.path.pop(0)
 
 
@@ -46,32 +46,37 @@ class SessionStatusTest(unittest.TestCase):
                     self.assertEqual(json.loads(result)["state"], expected)
 
     @mock.patch("subprocess.run")
-    def test_only_changed_icons_are_reported_to_their_panes(self, run):
-        report_icons("herdr", [
+    def test_only_missing_labels_and_changed_icons_are_reported(self, run):
+        report_agent_metadata("herdr", [
             {"pane_id": "w:p1", "agent": "codex"},
-            {"pane_id": "w:p2", "agent": "copilot", "tokens": {"tool_icon_copilot": "wrong"}},
+            {"pane_id": "w:p2", "agent": "copilot", "tokens": {"tool_icon_copilot": "wrong"},
+             "state_labels": {"blocked": "Approval needed"}},
             {"pane_id": "w:p3", "agent": "agy", "tokens": {"tool_icon_agy": "♒"}},
             {"pane_id": "w:p4", "agent": "other"},
+            {"pane_id": "w:p5", "agent": "codex", "tokens": {"tool_icon_codex": "♓"},
+             "state_labels": {"blocked": "待回覆"}},
         ])
         self.assertEqual([call.args[0] for call in run.call_args_list], [
             ["herdr", "pane", "report-metadata", "w:p1", "--source", "session-status",
-             "--token", "tool_icon_codex=♓"],
+             "--agent", "codex", "--token", "tool_icon_codex=♓", "--state-label", "blocked=待回覆"],
             ["herdr", "pane", "report-metadata", "w:p2", "--source", "session-status",
-             "--token", "tool_icon_copilot=♑"],
+             "--agent", "copilot", "--token", "tool_icon_copilot=♑"],
+            ["herdr", "pane", "report-metadata", "w:p3", "--source", "session-status",
+             "--agent", "agy", "--state-label", "blocked=待回覆"],
         ])
 
     @mock.patch("subprocess.run")
     def test_closed_pane_does_not_block_a_tool_switch_elsewhere(self, run):
         run.side_effect = [subprocess.CalledProcessError(1, "herdr"), None]
         with self.assertRaises(subprocess.CalledProcessError):
-            report_icons("herdr", [
+            report_agent_metadata("herdr", [
                 {"pane_id": "closed", "agent": "codex"},
                 {"pane_id": "switched", "agent": "agy",
                  "tokens": {"tool_icon_codex": "♓", "topic": "review"}},
             ])
         self.assertEqual(run.call_args.args[0], [
             "herdr", "pane", "report-metadata", "switched", "--source", "session-status",
-            "--token", "tool_icon_agy=♒",
+            "--agent", "agy", "--token", "tool_icon_agy=♒", "--state-label", "blocked=待回覆",
         ])
 
     def test_idle_agy_session_without_subagents(self):

@@ -70,7 +70,7 @@ def changes(snapshot):
             yield workspace_id, ["--clear-token", "agent_sessions"]
 
 
-def report_icons(herdr, agents):
+def report_agent_metadata(herdr, agents):
     failure = None
     for agent in agents:
         tool = agent["agent"]
@@ -78,11 +78,16 @@ def report_icons(herdr, agents):
         if not icon:
             continue
         key = f"tool_icon_{tool}"
-        if agent.get("tokens", {}).get(key) == icon:
+        patch = []
+        if agent.get("tokens", {}).get(key) != icon:
+            patch.extend(["--token", f"{key}={icon}"])
+        if not agent.get("state_labels", {}).get("blocked"):
+            patch.extend(["--state-label", "blocked=待回覆"])
+        if not patch:
             continue
         try:
             subprocess.run([herdr, "pane", "report-metadata", agent["pane_id"],
-                            "--source", "session-status", "--token", f"{key}={icon}"],
+                            "--source", "session-status", "--agent", tool, *patch],
                            timeout=2, check=True)
         except (OSError, subprocess.SubprocessError) as error:
             failure = error
@@ -100,4 +105,4 @@ if __name__ == "__main__":
         for workspace_id, patch in changes(snapshot):
             subprocess.run([herdr, "workspace", "report-metadata", workspace_id,
                             "--source", "session-status", *patch], timeout=2, check=True)
-        report_icons(herdr, snapshot["agents"])
+        report_agent_metadata(herdr, snapshot["agents"])

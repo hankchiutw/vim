@@ -242,13 +242,20 @@ agent_panel_sort = "priority"
 status_indicators = "symbols"
 
 [ui.sidebar.agents.rows_by_agent]
+# Keep the second row only for a blocked state or a custom agent name.
 codex = [
   [
     "state_icon", "$tool_icon_codex", "machine",
     { token = "workspace", bold = false },
     { token = "pane", fg = "#cdd6f4", dim = false },
   ],
-  [{ token = "agent", rules = [{ equals = "codex", hide = true }] }],
+  [
+    { token = "state_text", bold = true, rules = [
+      { equals = "idle", hide = true }, { equals = "working", hide = true },
+      { equals = "done", hide = true }, { equals = "unknown", hide = true },
+    ] },
+    { token = "agent", rules = [{ equals = "codex", hide = true }] },
+  ],
 ]
 copilot = [
   [
@@ -256,7 +263,13 @@ copilot = [
     { token = "workspace", bold = false },
     { token = "pane", fg = "#cdd6f4", dim = false },
   ],
-  [{ token = "agent", rules = [{ equals = "copilot", hide = true }] }],
+  [
+    { token = "state_text", bold = true, rules = [
+      { equals = "idle", hide = true }, { equals = "working", hide = true },
+      { equals = "done", hide = true }, { equals = "unknown", hide = true },
+    ] },
+    { token = "agent", rules = [{ equals = "copilot", hide = true }] },
+  ],
 ]
 agy = [
   [
@@ -264,7 +277,13 @@ agy = [
     { token = "workspace", bold = false },
     { token = "pane", fg = "#cdd6f4", dim = false },
   ],
-  [{ token = "agent", rules = [{ equals = "agy", hide = true }] }],
+  [
+    { token = "state_text", bold = true, rules = [
+      { equals = "idle", hide = true }, { equals = "working", hide = true },
+      { equals = "done", hide = true }, { equals = "unknown", hide = true },
+    ] },
+    { token = "agent", rules = [{ equals = "agy", hide = true }] },
+  ],
 ]
 
 [ui.sidebar.spaces]
