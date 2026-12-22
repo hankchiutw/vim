@@ -243,15 +243,27 @@ status_indicators = "symbols"
 
 [ui.sidebar.agents.rows_by_agent]
 codex = [
-  ["state_icon", "$tool_icon_codex", "machine", "workspace", "tab"],
+  [
+    "state_icon", "$tool_icon_codex", "machine",
+    { token = "workspace", bold = false },
+    { token = "pane", fg = "#cdd6f4", dim = false },
+  ],
   [{ token = "agent", rules = [{ equals = "codex", hide = true }] }],
 ]
 copilot = [
-  ["state_icon", "$tool_icon_copilot", "machine", "workspace", "tab"],
+  [
+    "state_icon", "$tool_icon_copilot", "machine",
+    { token = "workspace", bold = false },
+    { token = "pane", fg = "#cdd6f4", dim = false },
+  ],
   [{ token = "agent", rules = [{ equals = "copilot", hide = true }] }],
 ]
 agy = [
-  ["state_icon", "$tool_icon_agy", "machine", "workspace", "tab"],
+  [
+    "state_icon", "$tool_icon_agy", "machine",
+    { token = "workspace", bold = false },
+    { token = "pane", fg = "#cdd6f4", dim = false },
+  ],
   [{ token = "agent", rules = [{ equals = "agy", hide = true }] }],
 ]
 
