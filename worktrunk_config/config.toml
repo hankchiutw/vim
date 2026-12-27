@@ -3,3 +3,17 @@ skip-commit-generation-prompt = true
 [merge]
 squash = false
 ff = false
+
+[[pre-start]]
+herdr-root = '''
+if [ "${HERDR_ENV:-}" = 1 ] && [ -z "${HERDR_PLUGIN_ROOT:-}" ] && [ -n "${WORKTRUNK_DIRECTIVE_CD_FILE:-}" ]; then
+  "${HERDR_BIN_PATH:-herdr}" worktree open --cwd {{ repo_path }} --path {{ repo_path }} --no-focus >/dev/null || :
+fi
+'''
+
+[post-start]
+herdr = '''
+if [ "${HERDR_ENV:-}" = 1 ] && [ -z "${HERDR_PLUGIN_ROOT:-}" ]; then
+  "${HERDR_BIN_PATH:-herdr}" worktree open --cwd {{ repo_path }} --path {{ worktree_path }} --label {{ branch }} --no-focus
+fi
+'''

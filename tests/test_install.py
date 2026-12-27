@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 import shutil
+import sys
 import tempfile
 import unittest
 import venv
@@ -211,8 +212,6 @@ class SetupTest(unittest.TestCase):
                                  REPO / "herdr_config/agent-detection/agy.toml")
                 config = Path(home) / ".config/worktrunk/config.toml"
                 self.assertEqual(config.resolve(), REPO / "worktrunk_config/config.toml")
-                self.assertEqual(config.read_text(),
-                                 "skip-commit-generation-prompt = true\n\n[merge]\nsquash = false\nff = false\n")
                 self.assertIn("herdr plugin action invoke herdr.auto-title.restart", result.stdout)
                 self.assertNotIn("--ref", result.stdout)
                 self.assertIn("brew install --cask kitty" if system == "Darwin" else " kitty", log)
@@ -251,6 +250,15 @@ class SetupTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(log, "")
                 self.assertEqual(config.read_text(), "my Herdr")
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "tomllib requires Python 3.11")
+    def test_worktrunk_defaults(self):
+        import tomllib
+
+        config = tomllib.loads((REPO / "worktrunk_config/config.toml").read_text())
+        self.assertIs(config["skip-commit-generation-prompt"], True)
+        self.assertEqual(config["merge"], {"squash": False, "ff": False})
+        self.assertIn("herdr", config["post-start"])
 
     def test_worktrunk_config_override_is_linked_on_reruns(self):
         with tempfile.TemporaryDirectory() as home:
