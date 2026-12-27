@@ -8,7 +8,7 @@
 ## 2. Integration and documentation
 
 - [x] 2.1 In an isolated Herdr session with a supported Worktrunk version, compare direct creation with the workspace picker. Check parent, label, focus and one linked Space per checkout. Run the existing session migration tests and record the versions and results.
-- [ ] 2.2 Update the Worktrunk section of `README.md` with the creation trigger, focus and directory behavior, plugin guard, tab-mode limit, diagnostics and rollback. Check the documented dry run and log lookup against the test checkout.
+- [x] 2.2 Update the Worktrunk section of `README.md` with the creation trigger, focus and directory behavior, plugin guard, tab-mode limit, diagnostics and rollback. Check the documented dry run and log lookup against the test checkout.
 
 ## Verification
 
