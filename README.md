@@ -297,6 +297,22 @@ Existing custom config blocks setup; back up or move first, then rerun.
 Plugin actions appear in Herdr's command palette. Default workspace mode needs no shell integration.
 For directory switching from your interactive shell, run `wt config shell install` and restart the shell.
 
+#### New worktrees in Herdr
+
+When `wt switch` creates a checkout in a Herdr shell, the sidebar shows a child Space named after the branch.
+The current pane keeps focus. Switching to an existing checkout never reopens a closed Space.
+
+With shell integration, the `herdr-root` pre-start hook associates the main Space with the repository before the shell changes directory.
+Herdr can update an automatic Space label to match the new directory. Use `wt switch -c feat/login --no-cd` to stay in the original directory.
+The `herdr` post-start hook opens the child Space in the background, even with `--no-cd`.
+
+Both hooks contact Herdr only when `HERDR_ENV=1` and `HERDR_PLUGIN_ROOT` is empty or unset.
+The picker and session migration manage their own Spaces. The picker's optional `open_mode = "tab"` runs in a regular shell and can open both a tab and a Space.
+
+If registration fails, the checkout remains usable. In the checkout, run `wt hook post-start herdr --dry-run` to preview the request.
+Run `wt config state logs get` to find `user/post-start/herdr.log`. After fixing the error, open the checkout through the picker.
+To disable automatic registration, remove the `herdr-root` and `herdr` hooks from the linked Worktrunk config. Existing Spaces stay open.
+
 ### Session to worktree
 
 This plugin moves an active `codex`, `copilot`, or `agy` session into a new clean Worktrunk worktree Space.
