@@ -117,7 +117,9 @@ Press `Alt+\` to open a zoomed shell in the current tab.
 Press `Alt+m`, then `z`, to see the new pane to the right of the original.
 For a right split without zoom, press `Alt+m`, then `v`.
 
-Press `Alt+n` for the next agent and `Alt+p` for the previous agent.
+Press `Alt+n` for the next visible agent and `Alt+p` for the previous one.
+To include idle agents, press `Alt+m` then `Shift+a`. Press `Alt+m` then `a`
+to return to [active agents](#agents-sidebar).
 For tabs, use `Alt+l` and `Alt+h`, or press `Alt+m` then `n` or `p`.
 
 Setup links `session-status` and `session-to-worktree` from this checkout.
@@ -140,7 +142,22 @@ herdr plugin action invoke herdr.auto-title.restart
 
 Plugin registration/settings, logs, sockets, session data stay local.
 
-### Agent icons
+### Agents sidebar
+
+At server startup, `session-status` sets Herdr's Agents view to `active`.
+It hides only `idle`, keeping `blocked`, `done` (unseen completions), `working`,
+and `unknown` in priority order. The view also applies to collapsed and mobile
+agent lists and agent navigation. It leaves Spaces, notifications, and
+`herdr agent list` unchanged.
+
+| View | Shortcut | Command |
+| --- | --- | --- |
+| Active | `Alt+m` then `a` | `herdr plugin action invoke session-status.active-agents` |
+| All | `Alt+m` then `Shift+a` | `herdr plugin action invoke session-status.all-agents` |
+
+Herdr shares one view across clients on the server. Selecting Active replaces
+the current view. Selecting All clears only the view owned by `session-status`.
+Restarting the server restores Active.
 
 The expanded Agents sidebar uses the same [Kitty icons](#kitty-and-dotfiles)
 as Spaces for Codex (♓), GitHub Copilot (♑), and Antigravity (♒).
@@ -162,7 +179,7 @@ the row still shows the state and location. If the icon stays blank, check
 the plugin link and rerun the Python command. Zodiac symbols mean the Kitty
 font mapping is missing.
 
-To roll back, restore the previous config and plugin, then run
+To roll back, switch to All before restoring the previous config and plugin, then run
 `herdr server reload-config`. The default layout ignores leftover icon tokens.
 
 ### Shared Space status
@@ -174,8 +191,9 @@ Python 3.9+ on macOS or Linux.
 
 On a running server, run these commands from this checkout. Skip the link if
 the plugin is already linked here. The Python command refreshes the session
-and pane icon tokens along with the blocked labels. The action starts one
-subscriber per server. Both run automatically on subsequent server starts.
+and pane icon tokens along with the blocked labels. The actions start one
+subscriber per server and select the active Agents view. All three run
+automatically on subsequent server starts.
 The subscriber reads a fresh snapshot
 on metadata changes and at least every 15 seconds, since a compact session
 token can hide a state change.
@@ -184,6 +202,7 @@ token can hide a state change.
 herdr plugin link "$PWD/herdr_config/session-status"
 python3 herdr_config/session-status/sessions.py
 herdr plugin action invoke session-status.start
+herdr plugin action invoke session-status.active-agents
 ```
 
 For running Antigravity CLI subagents, prefix the existing renderer in agy's

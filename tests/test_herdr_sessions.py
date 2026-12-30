@@ -452,6 +452,40 @@ class SubscriberTest(unittest.TestCase):
             self.assertEqual(ran, ["first", "second"])
 
 
+class AgentViewTest(unittest.TestCase):
+    def invoke(self, action, reply):
+        with mock.patch.dict(os.environ, HERDR_SOCKET_PATH="/test/herdr.sock"), \
+             mock.patch.object(sys, "argv", ["subscriber.py", action]), \
+             mock.patch.object(socket, "socket") as client:
+            connection = client.return_value.__enter__.return_value
+            stream = connection.makefile.return_value.__enter__.return_value
+            stream.readline.return_value = json.dumps(reply).encode() + b"\n"
+            subscriber.main()
+            connection.connect.assert_called_once_with("/test/herdr.sock")
+            connection.sendall.assert_called_once()
+            return json.loads(connection.sendall.call_args.args[0])
+
+    def test_active_view_excludes_only_idle_and_keeps_native_sort(self):
+        request = self.invoke("active-agents", {"result": {"type": "agent_view", "active": True}})
+        self.assertEqual(request["method"], "agent.view.set")
+        self.assertEqual(request["params"], {
+            "source": "plugin:session-status", "label": "active",
+            "filter": {"op": "not", "filter": {"op": "eq", "field": "status", "value": "idle"}},
+        })
+
+    def test_show_all_clears_only_our_view(self):
+        request = self.invoke("all-agents", {"result": {"type": "agent_view", "active": False}})
+        self.assertEqual(request["method"], "agent.view.clear")
+        self.assertEqual(request["params"], {"source": "plugin:session-status"})
+        with self.assertRaises(ValueError):
+            self.invoke("all-agents", {"result": {"type": "agent_view", "active": True,
+                                                  "source": "plugin:other"}})
+
+    def test_server_error_fails_the_action(self):
+        with self.assertRaisesRegex(ValueError, "disabled"):
+            self.invoke("active-agents", {"error": {"message": "plugin disabled"}})
+
+
 class SocketIdentityTest(unittest.TestCase):
     def test_socket_replacement_and_non_socket(self):
         with tempfile.TemporaryDirectory() as directory:

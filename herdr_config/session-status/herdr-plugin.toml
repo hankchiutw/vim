@@ -1,7 +1,7 @@
 id = "session-status"
 name = "Session Status"
-description = "Show Codex, Copilot and agy session states in Spaces"
-version = "0.1.0"
+description = "Show session states in Spaces and filter idle entries in Agents"
+version = "0.2.0"
 min_herdr_version = "0.9.5"
 platforms = ["macos", "linux"]
 
@@ -43,8 +43,23 @@ command = ["python3", "sessions.py"]
 [[startup]]
 command = ["python3", "subscriber.py", "start"]
 
+[[startup]]
+command = ["python3", "subscriber.py", "active-agents"]
+
 [[actions]]
 id = "start"
 title = "Session Status: start"
 contexts = ["global"]
 command = ["python3", "subscriber.py", "start"]
+
+[[actions]]
+id = "active-agents"
+title = "Session Status: show active agents"
+contexts = ["global"]
+command = ["python3", "subscriber.py", "active-agents"]
+
+[[actions]]
+id = "all-agents"
+title = "Session Status: show all agents"
+contexts = ["global"]
+command = ["python3", "subscriber.py", "all-agents"]

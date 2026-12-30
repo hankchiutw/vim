@@ -167,6 +167,18 @@ command = "session-to-worktree.move"
 description = "Session: move active AI session to a new worktree"
 
 [[keys.command]]
+key = "prefix+a"
+type = "plugin_action"
+command = "session-status.active-agents"
+description = "Agents: show active"
+
+[[keys.command]]
+key = "prefix+shift+a"
+type = "plugin_action"
+command = "session-status.all-agents"
+description = "Agents: show all"
+
+[[keys.command]]
 key = "prefix+o"
 type = "shell"
 command = "herdr plugin pane open --plugin herdr-workspace-organizer --entrypoint organizer --focus"

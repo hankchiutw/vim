@@ -26,6 +26,31 @@ SUBSCRIPTIONS = [
 ]
 
 
+def request(connection, path, method, **params):
+    connection.settimeout(4)
+    connection.connect(path)
+    message = {"id": method, "method": method, "params": params}
+    connection.sendall(json.dumps(message).encode() + b"\n")
+    with connection.makefile("rb") as stream:
+        reply = json.loads(stream.readline(4096))
+    if "error" in reply:
+        raise ValueError(reply["error"])
+    return reply["result"]
+
+
+def set_agent_view(path, *, active_only):
+    source = f"plugin:{PLUGIN}"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        if active_only:
+            idle = {"op": "eq", "field": "status", "value": "idle"}
+            result = request(connection, path, "agent.view.set", source=source,
+                             label="active", filter={"op": "not", "filter": idle})
+        else:
+            result = request(connection, path, "agent.view.clear", source=source)
+    if result.get("type") != "agent_view" or result.get("active") is not active_only:
+        raise ValueError(f"Agent view did not switch: {result}")
+
+
 def socket_identity(path):
     try:
         info = os.stat(path)
@@ -126,14 +151,9 @@ class Worker:
 
     def listen(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(4)
-            connection.connect(self.socket_path)
-            request = {"id": "space-status", "method": "events.subscribe",
-                       "params": {"subscriptions": [{"type": event} for event in SUBSCRIPTIONS]}}
-            connection.sendall(json.dumps(request).encode() + b"\n")
-            with connection.makefile("rb") as stream:
-                reply = json.loads(stream.readline(4096))
-            if reply.get("result", {}).get("type") != "subscription_started":
+            result = request(connection, self.socket_path, "events.subscribe",
+                             subscriptions=[{"type": event} for event in SUBSCRIPTIONS])
+            if result.get("type") != "subscription_started":
                 raise ValueError("Subscription was not accepted")
 
             while self.active():
@@ -175,6 +195,9 @@ def run_worker(binary, socket_path, identity, state_dir):
 
 
 def main():
+    if sys.argv[1:] in (["active-agents"], ["all-agents"]):
+        set_agent_view(os.environ["HERDR_SOCKET_PATH"], active_only=sys.argv[1] == "active-agents")
+        return
     socket_path = os.environ.get("HERDR_SOCKET_PATH")
     state_dir = os.environ.get("HERDR_PLUGIN_STATE_DIR")
     if not socket_path or not state_dir:
