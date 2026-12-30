@@ -144,17 +144,16 @@ Plugin registration/settings, logs, sockets, session data stay local.
 
 The expanded Agents sidebar uses the same [Kitty icons](#kitty-and-dotfiles)
 as Spaces for Codex (♓), GitHub Copilot (♑), and Antigravity (♒).
-Each icon sits beside the state symbol. The workspace appears in regular
-weight, followed by a brighter pane title so agents sharing a tab remain
-distinct. Auto Title supplies these titles. You can also rename a pane with
-`Alt+m` then `Shift+p`. Agents waiting for input show `待回覆` on a second
-line. The plugin preserves existing blocked labels. Custom agent names
-share that line unless they exactly match the tool ID. Herdr hides the line
-when it is empty. Other tools keep their text labels.
+The first row shows the state, tool, machine (when applicable), and workspace.
+It also shows custom agent names that differ from the tool ID and `待回覆`
+for blocked agents unless they already have a blocked label.
+The second row gives the pane title the full width. Auto Title supplies these
+titles, or you can rename a pane with `Alt+m` then `Shift+p`. Herdr hides the
+second row when the title is empty. Other tools keep their default text layout.
 
 Drag the horizontal divider above Agents to adjust how many entries fit.
 Herdr saves the split per client. On a 46-row terminal, placing the divider
-on row 32 leaves room for 12 single-line agents.
+on row 32 leaves room for six two-line entries.
 
 Follow the [session-status setup](#shared-space-status) below. On upgrade,
 run `python3 herdr_config/session-status/sessions.py` from this checkout
