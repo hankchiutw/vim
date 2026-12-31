@@ -1,0 +1,21 @@
+#!/bin/bash
+if [[ $1 == x && $2 == --bun && $3 == openwiki@* && $4 == mcp ]]; then
+    wiki="$HOME/.bun/install/global/node_modules/openwiki"
+    if [[ -x $wiki/dist/cli/cli.js ]] && command -v jq >/dev/null &&
+        jq -e --arg pin "$3" '(.name + "@" + .version) == $pin' "$wiki/package.json" >/dev/null; then
+        shift 3
+        exec "$wiki/dist/cli/cli.js" "$@"
+    fi
+
+    # Copilot gives each session its own TMPDIR, which also splits the bunx cache.
+    export TMPDIR="$HOME/.cache/openwiki-mcp"
+    mkdir -p -m 700 "$TMPDIR" || exit 1
+fi
+
+# Preserve the caller's Bun selection even with a temporary HOME.
+mapfile -t binaries < <(type -ap bun)
+for bun in "${binaries[@]}"; do
+    [[ $bun -ef $0 ]] || exec "$bun" "$@"
+done
+echo 'bun: no other Bun executable on PATH' >&2
+exit 127

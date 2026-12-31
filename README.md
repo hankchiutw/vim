@@ -369,6 +369,22 @@ For `agy`, `agy --conversation <id>` adds the new worktree to `Active Workspaces
 
 To roll back, run `herdr plugin unlink session-to-worktree`, remove the `prefix+shift+s` entry from `herdr_config/config.toml`, and run `herdr server reload-config`.
 
+## Shared OpenWiki MCP installation (optional)
+
+To enable the launcher on Linux with Fish and Bash 4+, run these commands from this checkout.
+The launcher forwards Bun commands to the next Bun executable on `PATH`. For `bun x --bun openwiki@<version> mcp`,
+it uses `jq` to check the global Bun installation of OpenWiki and runs it directly on an exact
+version match. Otherwise Bun gets the original arguments and a shared temporary directory
+at `~/.cache/openwiki-mcp`, even when Copilot sets a private `TMPDIR`.
+
+```fish
+install -Dm755 openwiki-mcp/bun ~/.local/share/openwiki-mcp/bin/bun
+fish_add_path --universal --prepend ~/.local/share/openwiki-mcp/bin
+```
+
+Start new agent sessions from Fish. To undo, remove the launcher with
+`rm ~/.local/share/openwiki-mcp/bin/bun` and remove its directory from `fish_user_paths`.
+
 ## Kitty and dotfiles
 
 Setup installs Fish, fzf, eza, gawk, Tig, Delta, zoxide; Linux also gets xclip.
